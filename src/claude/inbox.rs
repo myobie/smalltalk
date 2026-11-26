@@ -108,13 +108,19 @@ mod tests {
 
     #[test]
     fn delivers_to_a_listening_socket() {
-        let dir = tempfile::Builder::new().prefix("st").tempdir_in("/tmp").unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("st")
+            .tempdir_in("/tmp")
+            .unwrap();
         let path = dir.path().join("s.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             // reading to EOF proves the client half-closed
-            BufReader::new(stream).lines().map(|l| l.unwrap()).collect::<Vec<_>>()
+            BufReader::new(stream)
+                .lines()
+                .map(|l| l.unwrap())
+                .collect::<Vec<_>>()
         });
         deliver(&path, "tok", "sid", "mid", "hi", Duration::from_secs(2)).unwrap();
         let lines = server.join().unwrap();

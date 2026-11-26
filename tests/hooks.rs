@@ -32,12 +32,19 @@ fn session_start_registers_privately() {
     let mut s = FakeSession::new(&h, "sess-1");
     s.socket = Some(inbox.path.clone());
     s.token = Some("tok-1".into());
-    let out = s.hook("SessionStart", "session_start.json").expect("context");
+    let out = s
+        .hook("SessionStart", "session_start.json")
+        .expect("context");
     assert_eq!(out["hookSpecificOutput"]["hookEventName"], "SessionStart");
-    let ctx = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    let ctx = out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
     assert!(ctx.contains("`agent`"), "{ctx}");
     let reg_path = h.path("sessions/agent.json");
-    assert_eq!(std::fs::metadata(&reg_path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        std::fs::metadata(&reg_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     let reg = common::read_json(&reg_path);
     assert_eq!(reg["session_id"], "sess-1");
     assert_eq!(reg["token"], "tok-1");
@@ -48,7 +55,10 @@ fn session_start_registers_privately() {
     let mut s2 = FakeSession::new(&h, "sess-2");
     s2.name_env = Some("other".into());
     s2.hook("SessionStart", "session_start.json").unwrap();
-    assert_eq!(common::read_json(&h.path("sessions/other.json"))["session_id"], "sess-2");
+    assert_eq!(
+        common::read_json(&h.path("sessions/other.json"))["session_id"],
+        "sess-2"
+    );
 }
 
 #[test]
@@ -69,7 +79,10 @@ fn socket_delivery_then_stop_handover_then_confirmation() {
     s.token = Some("tok-1".into());
     s.hook("SessionStart", "session_start.json");
 
-    let out = send(&h, &["agent", "can you check the build?", "--from", "nathan"]);
+    let out = send(
+        &h,
+        &["agent", "can you check the build?", "--from", "nathan"],
+    );
     assert_eq!(out["poked"], true);
     let id = out["id"].as_str().unwrap().to_string();
 
@@ -82,7 +95,10 @@ fn socket_delivery_then_stop_handover_then_confirmation() {
     assert_eq!(user["session_id"], "sess-1");
     assert_eq!(user["priority"], "next");
     let content = user["message"]["content"].as_str().unwrap();
-    assert!(content.contains("from nathan") && content.contains(&id), "{content}");
+    assert!(
+        content.contains("from nathan") && content.contains(&id),
+        "{content}"
+    );
     let socket_msg_id = user["msg_id"].as_str().unwrap().to_string();
 
     let st = delivery_state(&h, "agent", &id);
@@ -98,8 +114,14 @@ fn socket_delivery_then_stop_handover_then_confirmation() {
     let out = s.hook("Stop", "stop.json").expect("block");
     assert_eq!(out["decision"], "block");
     let reason = out["reason"].as_str().unwrap();
-    assert!(reason.contains(&id) && reason.contains("can you check the build?"), "{reason}");
-    assert_eq!(delivery_state(&h, "agent", &id)["attempts"][1]["via"], "stop");
+    assert!(
+        reason.contains(&id) && reason.contains("can you check the build?"),
+        "{reason}"
+    );
+    assert_eq!(
+        delivery_state(&h, "agent", &id)["attempts"][1]["via"],
+        "stop"
+    );
 
     // stop_hook_active: never block again
     assert!(s.hook("Stop", "stop_active.json").is_none());
@@ -122,7 +144,16 @@ fn owed_reply_reminders_cap_at_two() {
     let h = setup(0);
     let s = FakeSession::new(&h, "sess-1");
     s.hook("SessionStart", "session_start.json");
-    let id = send(&h, &["agent", "what is the status?", "--from", "nathan", "--expects-reply"])["id"]
+    let id = send(
+        &h,
+        &[
+            "agent",
+            "what is the status?",
+            "--from",
+            "nathan",
+            "--expects-reply",
+        ],
+    )["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -133,8 +164,16 @@ fn owed_reply_reminders_cap_at_two() {
     s.append(&json!({"type":"attachment","attachment":{"type":"hook_blocking_error","blockingError":{"blockingError": format!("... {id} ...")}}}).to_string());
 
     let r1 = s.hook("Stop", "stop.json").expect("reminder 1");
-    assert!(r1["reason"].as_str().unwrap().contains("reminder 1 of 2"), "{r1}");
-    assert!(r1["reason"].as_str().unwrap().contains(&format!("smalltalk reply {id}")));
+    assert!(
+        r1["reason"].as_str().unwrap().contains("reminder 1 of 2"),
+        "{r1}"
+    );
+    assert!(
+        r1["reason"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("smalltalk reply {id}"))
+    );
     assert!(s.hook("Stop", "stop_active.json").is_none());
     let r2 = s.hook("Stop", "stop.json").expect("reminder 2");
     assert!(r2["reason"].as_str().unwrap().contains("reminder 2 of 2"));
@@ -142,7 +181,16 @@ fn owed_reply_reminders_cap_at_two() {
     assert_eq!(delivery_state(&h, "agent", &id)["reminders"], 2);
 
     // a second message that gets a reply is never reminded about
-    let id2 = send(&h, &["agent", "second question", "--from", "nathan", "--expects-reply"])["id"]
+    let id2 = send(
+        &h,
+        &[
+            "agent",
+            "second question",
+            "--from",
+            "nathan",
+            "--expects-reply",
+        ],
+    )["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -165,9 +213,16 @@ fn post_tool_use_adds_context_with_grace() {
     let id = out["id"].as_str().unwrap().to_string();
 
     // never delivered: hand over right away
-    let ctx = s.hook("PostToolUse", "post_tool_use.json").expect("context");
+    let ctx = s
+        .hook("PostToolUse", "post_tool_use.json")
+        .expect("context");
     assert_eq!(ctx["hookSpecificOutput"]["hookEventName"], "PostToolUse");
-    assert!(ctx["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains(&id));
+    assert!(
+        ctx["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains(&id)
+    );
     // delivered moments ago and not yet confirmed: wait out the grace period
     assert!(s.hook("PostToolUse", "post_tool_use.json").is_none());
     // taken in (Claude records additionalContext as an attachment)
@@ -180,12 +235,20 @@ fn post_tool_use_adds_context_with_grace() {
 #[test]
 fn session_start_hands_over_waiting_mail() {
     let h = setup(0);
-    let id = send(&h, &["agent", "welcome back", "--from", "nathan"])["id"].as_str().unwrap().to_string();
+    let id = send(&h, &["agent", "welcome back", "--from", "nathan"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let s = FakeSession::new(&h, "sess-1");
     let out = s.hook("SessionStart", "session_start.json").unwrap();
-    let ctx = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    let ctx = out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
     assert!(ctx.contains(&id) && ctx.contains("welcome back"));
-    assert_eq!(delivery_state(&h, "agent", &id)["attempts"][0]["via"], "session_start");
+    assert_eq!(
+        delivery_state(&h, "agent", &id)["attempts"][0]["via"],
+        "session_start"
+    );
     s.append(&format!("{{\"attachment\":\"{id}\"}}"));
     assert!(s.hook("Stop", "stop.json").is_none());
 }
@@ -201,7 +264,10 @@ fn session_end_marks_stale_and_stops_pokes() {
     assert!(s.hook("SessionEnd", "session_end.json").is_none());
     let reg = common::read_json(&h.path("sessions/agent.json"));
     assert_eq!(reg["stale"], true);
-    assert_eq!(send(&h, &["agent", "anyone?", "--from", "nathan"])["poked"], false);
+    assert_eq!(
+        send(&h, &["agent", "anyone?", "--from", "nathan"])["poked"],
+        false
+    );
     assert!(inbox.wait_for(0).is_empty());
 }
 
@@ -238,17 +304,19 @@ fn hooks_never_fail() {
     assert!(s.hook("Stop", "stop.json").is_none());
     assert!(s.hook("SessionStart", "session_start.json").is_none());
     let log = std::fs::read_to_string(h.path("hook.log")).unwrap();
-    assert!(log.contains("hook Stop") && log.contains("hook Bogus"), "{log}");
+    assert!(
+        log.contains("hook Stop") && log.contains("hook Bogus"),
+        "{log}"
+    );
     // unwritable home
-    let out = h
-        .run_stdin(
-            {
-                let mut c = h.cmd();
-                c.env("SMALLTALK_HOME", "/dev/null/nope");
-                c
-            },
-            &["hook", "SessionStart"],
-            &s.payload("session_start.json"),
-        );
+    let out = h.run_stdin(
+        {
+            let mut c = h.cmd();
+            c.env("SMALLTALK_HOME", "/dev/null/nope");
+            c
+        },
+        &["hook", "SessionStart"],
+        &s.payload("session_start.json"),
+    );
     assert_eq!(out.status.code(), Some(0));
 }

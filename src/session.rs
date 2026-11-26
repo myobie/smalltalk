@@ -36,9 +36,7 @@ pub struct Registration {
 impl Registration {
     /// Can we poke this session's socket right now?
     pub fn is_live(&self) -> bool {
-        !self.stale
-            && self.token.is_some()
-            && self.socket.as_ref().is_some_and(|s| s.exists())
+        !self.stale && self.token.is_some() && self.socket.as_ref().is_some_and(|s| s.exists())
     }
 }
 
@@ -127,9 +125,16 @@ mod tests {
         let home = Home::new(d.path());
         save(&home, &reg("bob", "s1")).unwrap();
         let p = home.session_path("bob");
-        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(
-            std::fs::metadata(home.sessions_dir()).unwrap().permissions().mode() & 0o777,
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(home.sessions_dir())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o700
         );
         assert_eq!(load(&home, "bob").unwrap().unwrap().session_id, "s1");

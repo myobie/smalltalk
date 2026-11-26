@@ -13,7 +13,9 @@ pub struct TestHome {
 
 impl TestHome {
     pub fn new() -> TestHome {
-        TestHome { dir: tempfile::tempdir().unwrap() }
+        TestHome {
+            dir: tempfile::tempdir().unwrap(),
+        }
     }
 
     pub fn root(&self) -> PathBuf {
@@ -56,7 +58,11 @@ impl TestHome {
 
     pub fn ok_stdin(&self, args: &[&str], stdin: &str) -> String {
         let out = self.run_stdin(self.cmd(), args, stdin);
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8(out.stdout).unwrap()
     }
 
@@ -68,7 +74,12 @@ impl TestHome {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
         child.wait_with_output().unwrap()
     }
 
@@ -101,7 +112,10 @@ impl FakeInbox {
     pub fn start(token: &str) -> FakeInbox {
         use std::io::BufRead;
         // unix socket paths are short-limited; keep them under /tmp
-        let dir = tempfile::Builder::new().prefix("st").tempdir_in("/tmp").unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("st")
+            .tempdir_in("/tmp")
+            .unwrap();
         let path = dir.path().join("inbox.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let connections = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -115,11 +129,18 @@ impl FakeInbox {
                     .map_while(Result::ok)
                     .filter_map(|l| serde_json::from_str(&l).ok())
                     .collect();
-                let authed = frames.first().is_some_and(|f| f["type"] == "auth" && f["token"] == tok.as_str());
+                let authed = frames
+                    .first()
+                    .is_some_and(|f| f["type"] == "auth" && f["token"] == tok.as_str());
                 conns.lock().unwrap().push(Connection { frames, authed });
             }
         });
-        FakeInbox { dir, path, token: token.to_string(), connections }
+        FakeInbox {
+            dir,
+            path,
+            token: token.to_string(),
+            connections,
+        }
     }
 
     pub fn wait_for(&self, n: usize) -> Vec<Connection> {
@@ -164,7 +185,9 @@ impl<'a> FakeSession<'a> {
     }
 
     pub fn payload(&self, fixture: &str) -> String {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(fixture);
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(fixture);
         std::fs::read_to_string(p)
             .unwrap()
             .replace("__SESSION__", &self.session_id)
@@ -186,15 +209,24 @@ impl<'a> FakeSession<'a> {
         if let Some(n) = &self.name_env {
             c.env("SMALLTALK_NAME", n);
         }
-        let out = self.home.run_stdin(c, &["hook", event], &self.payload(fixture));
+        let out = self
+            .home
+            .run_stdin(c, &["hook", event], &self.payload(fixture));
         assert_eq!(out.status.code(), Some(0), "hooks must exit 0");
         let s = String::from_utf8(out.stdout).unwrap();
-        if s.trim().is_empty() { None } else { Some(serde_json::from_str(&s).unwrap()) }
+        if s.trim().is_empty() {
+            None
+        } else {
+            Some(serde_json::from_str(&s).unwrap())
+        }
     }
 
     /// Append a line to the transcript as Claude would.
     pub fn append(&self, line: &str) {
-        let mut f = std::fs::OpenOptions::new().append(true).open(&self.transcript).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&self.transcript)
+            .unwrap();
         writeln!(f, "{line}").unwrap();
     }
 }

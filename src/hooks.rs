@@ -120,8 +120,19 @@ fn ensure_registered(app: &App, env: &Env, p: &Payload, name: &str, now: DateTim
     }
 }
 
-fn record(app: &App, name: &str, p: &Payload, via: Via, msgs: &[Message], now: DateTime<Utc>) -> Result<()> {
-    let offset = p.transcript_path.as_deref().map(transcript::len).unwrap_or(0);
+fn record(
+    app: &App,
+    name: &str,
+    p: &Payload,
+    via: Via,
+    msgs: &[Message],
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let offset = p
+        .transcript_path
+        .as_deref()
+        .map(transcript::len)
+        .unwrap_or(0);
     for m in msgs {
         delivery::record_attempt(
             &app.home,
@@ -151,7 +162,13 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-pub fn handle(app: &App, env: &Env, event: Event, p: &Payload, now: DateTime<Utc>) -> Result<Option<Value>> {
+pub fn handle(
+    app: &App,
+    env: &Env,
+    event: Event,
+    p: &Payload,
+    now: DateTime<Utc>,
+) -> Result<Option<Value>> {
     let Some(name) = session_name(app, env, p, event) else {
         return Ok(None);
     };
@@ -168,7 +185,13 @@ pub fn handle(app: &App, env: &Env, event: Event, p: &Payload, now: DateTime<Utc
     }
 }
 
-fn session_start(app: &App, env: &Env, p: &Payload, name: &str, now: DateTime<Utc>) -> Result<Option<Value>> {
+fn session_start(
+    app: &App,
+    env: &Env,
+    p: &Payload,
+    name: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<Value>> {
     register(app, env, p, name, now)?;
     app.store.ensure_inbox(name)?;
     let msgs: Vec<Message> = delivery::pending(app, name)?
@@ -182,7 +205,11 @@ fn session_start(app: &App, env: &Env, p: &Payload, name: &str, now: DateTime<Ut
     );
     if !msgs.is_empty() {
         text.push_str(&delivery::format_bundle(
-            &format!("\n\nYou have {} unread message{}:", msgs.len(), plural(msgs.len())),
+            &format!(
+                "\n\nYou have {} unread message{}:",
+                msgs.len(),
+                plural(msgs.len())
+            ),
             &msgs,
         ));
         record(app, name, p, Via::SessionStart, &msgs, now)?;
@@ -192,7 +219,13 @@ fn session_start(app: &App, env: &Env, p: &Payload, name: &str, now: DateTime<Ut
     })))
 }
 
-fn stop(app: &App, env: &Env, p: &Payload, name: &str, now: DateTime<Utc>) -> Result<Option<Value>> {
+fn stop(
+    app: &App,
+    env: &Env,
+    p: &Payload,
+    name: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<Value>> {
     ensure_registered(app, env, p, name, now);
     delivery::confirm(app, name, now)?;
     if p.stop_hook_active {
@@ -245,7 +278,13 @@ fn stop(app: &App, env: &Env, p: &Payload, name: &str, now: DateTime<Utc>) -> Re
     Ok(Some(json!({"decision": "block", "reason": reason})))
 }
 
-fn post_tool_use(app: &App, env: &Env, p: &Payload, name: &str, now: DateTime<Utc>) -> Result<Option<Value>> {
+fn post_tool_use(
+    app: &App,
+    env: &Env,
+    p: &Payload,
+    name: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<Value>> {
     ensure_registered(app, env, p, name, now);
     delivery::confirm(app, name, now)?;
     let grace = app.config.delivery.grace_secs as i64;

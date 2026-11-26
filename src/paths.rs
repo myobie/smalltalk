@@ -77,9 +77,8 @@ pub fn validate_name(name: &str) -> Result<()> {
 
 /// Message ids also become file names.
 pub fn validate_id(id: &str) -> Result<()> {
-    let ok = !id.is_empty()
-        && id.len() <= 64
-        && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    let ok =
+        !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
     if !ok {
         bail!("invalid message id {id:?}");
     }

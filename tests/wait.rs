@@ -7,16 +7,35 @@ use std::time::{Duration, Instant};
 
 fn wakes_on_send_from_another_process(extra: &[&str]) {
     let h = TestHome::new();
-    let mut args = vec!["wait", "bob", "--from", "alice", "--timeout", "20", "--json"];
+    let mut args = vec![
+        "wait",
+        "bob",
+        "--from",
+        "alice",
+        "--timeout",
+        "20",
+        "--json",
+    ];
     args.extend_from_slice(extra);
-    let child = h.cmd().args(&args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let child = h
+        .cmd()
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     std::thread::sleep(Duration::from_millis(400));
     h.ok(&["send", "bob", "not this one", "--from", "carol"]);
     let start = Instant::now();
     let id = h.ok(&["send", "bob", "this one", "--from", "alice"]);
     let out = child.wait_with_output().unwrap();
     assert!(start.elapsed() < Duration::from_secs(10));
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let m: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(m["id"], id.trim());
     assert_eq!(m["body"], "this one");
@@ -45,12 +64,28 @@ fn wait_times_out_with_exit_2() {
 #[test]
 fn wait_reply_to_and_ack() {
     let h = TestHome::new();
-    let q = h.ok(&["send", "agent", "question", "--from", "nathan", "--expects-reply"]);
+    let q = h.ok(&[
+        "send",
+        "agent",
+        "question",
+        "--from",
+        "nathan",
+        "--expects-reply",
+    ]);
     let q = q.trim().to_string();
     h.ok(&["send", "nathan", "unrelated", "--from", "agent"]);
     let child = h
         .cmd()
-        .args(["wait", "nathan", "--reply-to", &q, "--timeout", "20", "--ack", "--json"])
+        .args([
+            "wait",
+            "nathan",
+            "--reply-to",
+            &q,
+            "--timeout",
+            "20",
+            "--ack",
+            "--json",
+        ])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();

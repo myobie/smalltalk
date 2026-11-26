@@ -45,9 +45,10 @@ pub fn snippet(bin: &str) -> Value {
 
 fn has_command(list: &[Value], command: &str) -> bool {
     list.iter().any(|e| {
-        e.get("hooks")
-            .and_then(Value::as_array)
-            .is_some_and(|hs| hs.iter().any(|h| h.get("command").and_then(Value::as_str) == Some(command)))
+        e.get("hooks").and_then(Value::as_array).is_some_and(|hs| {
+            hs.iter()
+                .any(|h| h.get("command").and_then(Value::as_str) == Some(command))
+        })
     })
 }
 
@@ -179,7 +180,10 @@ mod tests {
         let stop = s["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop.len(), 2);
         assert_eq!(stop[0]["hooks"][0]["command"], "other-tool stop");
-        assert_eq!(stop[1]["hooks"][0]["command"], "/usr/local/bin/smalltalk hook Stop");
+        assert_eq!(
+            stop[1]["hooks"][0]["command"],
+            "/usr/local/bin/smalltalk hook Stop"
+        );
         assert_eq!(s["hooks"]["PostToolUse"][0]["matcher"], "*");
         // key order preserved: model stays first
         assert_eq!(s.as_object().unwrap().keys().next().unwrap(), "model");
@@ -194,7 +198,8 @@ mod tests {
 
     #[test]
     fn unmerge_removes_only_ours() {
-        let mut s = json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "other"}]}]}});
+        let mut s =
+            json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "other"}]}]}});
         merge(&mut s, "st").unwrap();
         assert!(unmerge(&mut s, "st"));
         assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 1);

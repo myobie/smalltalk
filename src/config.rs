@@ -224,8 +224,8 @@ impl ConfigFile {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        let doc = DocumentMut::from_str(&text)
-            .with_context(|| format!("parsing {}", path.display()))?;
+        let doc =
+            DocumentMut::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         Ok(ConfigFile {
             path: path.to_path_buf(),
             doc,
@@ -276,7 +276,12 @@ impl ConfigFile {
     }
 
     /// Add or update `[names.NAME]`.
-    pub fn add_name(&mut self, name: &str, description: Option<&str>, cwds: &[String]) -> Result<()> {
+    pub fn add_name(
+        &mut self,
+        name: &str,
+        description: Option<&str>,
+        cwds: &[String],
+    ) -> Result<()> {
         validate_name(name)?;
         let names = table_path(self.doc.as_table_mut(), &["names".to_string()])?;
         names.set_implicit(true);
@@ -294,7 +299,11 @@ impl ConfigFile {
             let mut existing: Vec<String> = entry
                 .get("cwd")
                 .and_then(Item::as_array)
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default();
             for c in cwds {
                 if !existing.contains(c) {
@@ -398,7 +407,10 @@ mod tests {
         assert_eq!(cfg.me.as_deref(), Some("nathan"));
         assert_eq!(cfg.delivery.grace_secs, 30);
         assert!(!cfg.delivery.poke);
-        assert_eq!(cfg.mcp.allow_tools, Some(vec!["smalltalk_send".to_string()]));
+        assert_eq!(
+            cfg.mcp.allow_tools,
+            Some(vec!["smalltalk_send".to_string()])
+        );
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("# my comment\n"), "{text}");
         assert!(text.contains("[delivery]"), "{text}");
@@ -418,7 +430,8 @@ mod tests {
     fn unset_key() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        let mut f = ConfigFile::from_str(&path, "me = \"a\"\n[delivery]\ngrace_secs = 3\n").unwrap();
+        let mut f =
+            ConfigFile::from_str(&path, "me = \"a\"\n[delivery]\ngrace_secs = 3\n").unwrap();
         assert!(f.unset("delivery.grace_secs").unwrap());
         assert!(!f.unset("delivery.nope").unwrap());
         assert!(!f.unset("nope.nope").unwrap());
@@ -431,14 +444,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         let mut f = ConfigFile::open(&path).unwrap();
-        f.add_name("fabric", Some("fabric agent"), &["/src/fabric".into()]).unwrap();
-        f.add_name("fabric-ui", None, &["/src/fabric/ui".into()]).unwrap();
-        f.add_name("fabric", None, &["/src/fabric".into(), "/src/fab2".into()]).unwrap();
+        f.add_name("fabric", Some("fabric agent"), &["/src/fabric".into()])
+            .unwrap();
+        f.add_name("fabric-ui", None, &["/src/fabric/ui".into()])
+            .unwrap();
+        f.add_name("fabric", None, &["/src/fabric".into(), "/src/fab2".into()])
+            .unwrap();
         let cfg = f.save().unwrap();
         assert_eq!(cfg.names["fabric"].cwd, vec!["/src/fabric", "/src/fab2"]);
-        assert_eq!(cfg.names["fabric"].description.as_deref(), Some("fabric agent"));
-        assert_eq!(cfg.name_for_cwd(Path::new("/src/fabric/x")).as_deref(), Some("fabric"));
-        assert_eq!(cfg.name_for_cwd(Path::new("/src/fabric/ui/y")).as_deref(), Some("fabric-ui"));
+        assert_eq!(
+            cfg.names["fabric"].description.as_deref(),
+            Some("fabric agent")
+        );
+        assert_eq!(
+            cfg.name_for_cwd(Path::new("/src/fabric/x")).as_deref(),
+            Some("fabric")
+        );
+        assert_eq!(
+            cfg.name_for_cwd(Path::new("/src/fabric/ui/y")).as_deref(),
+            Some("fabric-ui")
+        );
         assert_eq!(cfg.name_for_cwd(Path::new("/src/fabricator")), None);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("[names.fabric]"), "{text}");

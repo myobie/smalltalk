@@ -58,25 +58,59 @@ async fn stdio_transport_in_process() {
     assert_eq!(init["id"], 1);
     assert_eq!(init["result"]["serverInfo"]["name"], "smalltalk");
     assert!(init["result"]["capabilities"]["tools"].is_object());
-    send(&mut cw, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+    send(
+        &mut cw,
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    )
+    .await;
 
     send(&mut cw, request(2, "tools/list", json!({}))).await;
     let list = recv(&mut lines).await;
     let mut names = tool_names(&list);
     names.sort();
-    assert_eq!(names, vec!["smalltalk_ack", "smalltalk_read", "smalltalk_reply", "smalltalk_send"]);
-    let read = list["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "smalltalk_read").unwrap();
+    assert_eq!(
+        names,
+        vec![
+            "smalltalk_ack",
+            "smalltalk_read",
+            "smalltalk_reply",
+            "smalltalk_send"
+        ]
+    );
+    let read = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "smalltalk_read")
+        .unwrap();
     assert_eq!(read["annotations"]["readOnlyHint"], true);
 
     send(&mut cw, request(3, "tools/call", json!({"name": "smalltalk_send", "arguments": {"to": "bob", "body": "over stdio", "key": "s1"}}))).await;
     let sent = recv(&mut lines).await;
     assert_eq!(sent["result"]["isError"], false, "{sent}");
-    let id = sent["result"]["structuredContent"]["id"].as_str().unwrap().to_string();
+    let id = sent["result"]["structuredContent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
-    send(&mut cw, request(4, "tools/call", json!({"name": "smalltalk_read", "arguments": {"name": "bob"}}))).await;
+    send(
+        &mut cw,
+        request(
+            4,
+            "tools/call",
+            json!({"name": "smalltalk_read", "arguments": {"name": "bob"}}),
+        ),
+    )
+    .await;
     let r = recv(&mut lines).await;
-    assert_eq!(r["result"]["structuredContent"]["messages"][0]["id"], id.as_str());
-    assert_eq!(r["result"]["structuredContent"]["messages"][0]["from"], "nathan");
+    assert_eq!(
+        r["result"]["structuredContent"]["messages"][0]["id"],
+        id.as_str()
+    );
+    assert_eq!(
+        r["result"]["structuredContent"]["messages"][0]["from"],
+        "nathan"
+    );
 
     // tool errors come back as isError results
     send(&mut cw, request(5, "tools/call", json!({"name": "smalltalk_ack", "arguments": {"id": "0192f0c4-7c1e-7cc0-8000-000000000000"}}))).await;
@@ -87,7 +121,10 @@ async fn stdio_transport_in_process() {
     drop(cw);
     drop(lines);
     let done = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
-    assert!(done.is_ok(), "server should stop when the client disconnects");
+    assert!(
+        done.is_ok(),
+        "server should stop when the client disconnects"
+    );
 }
 
 async fn post(client: &reqwest::Client, url: &str, body: Value) -> (u16, Value) {
@@ -147,27 +184,60 @@ async fn streamable_http_transport_in_process() {
     assert_eq!(status, 200, "{list}");
     let mut names = tool_names(&list);
     names.sort();
-    assert_eq!(names, vec!["smalltalk_read", "smalltalk_send"], "allow-list applies");
+    assert_eq!(
+        names,
+        vec!["smalltalk_read", "smalltalk_send"],
+        "allow-list applies"
+    );
 
-    let call = request(3, "tools/call", json!({"name": "smalltalk_send", "arguments": {"to": "bob", "body": "over http", "key": "h1"}}));
+    let call = request(
+        3,
+        "tools/call",
+        json!({"name": "smalltalk_send", "arguments": {"to": "bob", "body": "over http", "key": "h1"}}),
+    );
     let (_, sent) = post(&client, &url, call.clone()).await;
     assert_eq!(sent["result"]["isError"], false, "{sent}");
     // same idempotency key: no second message
     let (_, again) = post(&client, &url, call).await;
     assert_eq!(again["result"]["structuredContent"]["duplicate"], true);
-    assert_eq!(again["result"]["structuredContent"]["id"], sent["result"]["structuredContent"]["id"]);
+    assert_eq!(
+        again["result"]["structuredContent"]["id"],
+        sent["result"]["structuredContent"]["id"]
+    );
 
-    let (_, read) = post(&client, &url, request(4, "tools/call", json!({"name": "smalltalk_read", "arguments": {"name": "bob"}}))).await;
-    let msgs = read["result"]["structuredContent"]["messages"].as_array().unwrap();
+    let (_, read) = post(
+        &client,
+        &url,
+        request(
+            4,
+            "tools/call",
+            json!({"name": "smalltalk_read", "arguments": {"name": "bob"}}),
+        ),
+    )
+    .await;
+    let msgs = read["result"]["structuredContent"]["messages"]
+        .as_array()
+        .unwrap();
     assert_eq!(msgs.len(), 1);
     assert_eq!(msgs[0]["body"], "over http");
 
     // a tool outside the allow-list is refused
-    let (_, denied) = post(&client, &url, request(5, "tools/call", json!({"name": "smalltalk_ack", "arguments": {"id": "x"}}))).await;
+    let (_, denied) = post(
+        &client,
+        &url,
+        request(
+            5,
+            "tools/call",
+            json!({"name": "smalltalk_ack", "arguments": {"id": "x"}}),
+        ),
+    )
+    .await;
     assert!(denied.get("error").is_some(), "{denied}");
 
     // the message is really in the maildir
-    let new = std::fs::read_dir(dir.path().join("mail/bob/new")).unwrap().count();
+    let new = std::fs::read_dir(dir.path().join("mail/bob/new"))
+        .unwrap()
+        .count();
     assert_eq!(new, 1);
 }
 
@@ -200,8 +270,15 @@ fn stdio_via_binary() {
         serde_json::from_str(&line).unwrap()
     };
     assert_eq!(roundtrip(initialize(1))["id"], 1);
-    assert_eq!(tool_names(&roundtrip(request(2, "tools/list", json!({})))).len(), 4);
-    let sent = roundtrip(request(3, "tools/call", json!({"name": "smalltalk_send", "arguments": {"to": "bob", "body": "hi"}})));
+    assert_eq!(
+        tool_names(&roundtrip(request(2, "tools/list", json!({})))).len(),
+        4
+    );
+    let sent = roundtrip(request(
+        3,
+        "tools/call",
+        json!({"name": "smalltalk_send", "arguments": {"to": "bob", "body": "hi"}}),
+    ));
     assert_eq!(sent["result"]["isError"], false);
     drop(stdin);
     child.wait().unwrap();

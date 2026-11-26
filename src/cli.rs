@@ -18,7 +18,11 @@ use crate::store::{Folder, NewMessage};
 use crate::wait;
 
 #[derive(Parser, Debug)]
-#[command(name = "smalltalk", version, about = "A machine-local, durable mailbox for agents and people")]
+#[command(
+    name = "smalltalk",
+    version,
+    about = "A machine-local, durable mailbox for agents and people"
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -180,7 +184,9 @@ pub enum NamesCmd {
         #[arg(long)]
         cwd: Vec<String>,
     },
-    Remove { name: String },
+    Remove {
+        name: String,
+    },
 }
 
 pub fn main() -> ExitCode {
@@ -215,7 +221,9 @@ pub fn main() -> ExitCode {
 /// Hooks must never fail Claude: always exit 0, log problems.
 fn run_hook(home: &Home, env: &Env, event: &str) {
     let mut input = String::new();
-    let _ = std::io::stdin().take(16 * 1024 * 1024).read_to_string(&mut input);
+    let _ = std::io::stdin()
+        .take(16 * 1024 * 1024)
+        .read_to_string(&mut input);
     let home2 = home.clone();
     let env = env.clone();
     let event_s = event.to_string();
@@ -262,8 +270,18 @@ fn print_message(m: &Message, folder: Option<Folder>) {
     if let Some(r) = &m.in_reply_to {
         tags.push(format!("reply to {r}"));
     }
-    let tags = if tags.is_empty() { String::new() } else { format!("  [{}]", tags.join(", ")) };
-    println!("{}  from {}  {}{}", m.id, m.from, m.created_at.to_rfc3339(), tags);
+    let tags = if tags.is_empty() {
+        String::new()
+    } else {
+        format!("  [{}]", tags.join(", "))
+    };
+    println!(
+        "{}  from {}  {}{}",
+        m.id,
+        m.from,
+        m.created_at.to_rfc3339(),
+        tags
+    );
     for line in m.body.lines() {
         println!("    {line}");
     }
@@ -292,7 +310,11 @@ fn run(cli: Cli, home: Home, env: Env) -> Result<ExitCode> {
                     f.save()?;
                 }
             } else {
-                crate::fsutil::atomic_write(&path, config::template(me.as_deref()).as_bytes(), None)?;
+                crate::fsutil::atomic_write(
+                    &path,
+                    config::template(me.as_deref()).as_bytes(),
+                    None,
+                )?;
             }
             let app = App::open(home.clone())?;
             crate::fsutil::ensure_dir(&home.mail_dir())?;
@@ -307,7 +329,15 @@ fn run(cli: Cli, home: Home, env: Env) -> Result<ExitCode> {
         }
         Command::Config(cmd) => config_cmd(&home, cmd)?,
         Command::Names(cmd) => names_cmd(&home, cmd)?,
-        Command::Send { to, body, from, key, expects_reply, thread, json } => {
+        Command::Send {
+            to,
+            body,
+            from,
+            key,
+            expects_reply,
+            thread,
+            json,
+        } => {
             let app = App::open(home)?;
             let from = app.resolve_name(&env, from.as_deref())?;
             let out = app.send(NewMessage {
@@ -348,7 +378,14 @@ fn run(cli: Cli, home: Home, env: Env) -> Result<ExitCode> {
                 eprintln!("{id} was already read in {inbox}'s inbox");
             }
         }
-        Command::Reply { id, body, from, key, expects_reply, json } => {
+        Command::Reply {
+            id,
+            body,
+            from,
+            key,
+            expects_reply,
+            json,
+        } => {
             let app = App::open(home)?;
             let from = app.resolve_name(&env, from.as_deref())?;
             let out = app.reply(&from, &id, read_body(body)?, key, expects_reply)?;
@@ -360,18 +397,28 @@ fn run(cli: Cli, home: Home, env: Env) -> Result<ExitCode> {
         }
         Command::Wait(args) => return wait_cmd(home, env, args),
         Command::Status { json } => status_cmd(home, json)?,
-        Command::Mcp { stdio: _, listen, profile, name } => {
+        Command::Mcp {
+            stdio: _,
+            listen,
+            profile,
+            name,
+        } => {
             let app = App::open(home)?;
             let server = crate::mcp::Server::from_config(app, profile.as_deref(), name)?;
             if let Some(addr) = &listen {
                 crate::mcp::check_loopback(addr)?;
             }
-            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
             rt.block_on(async move {
                 match listen {
                     Some(addr) => {
                         let listener = tokio::net::TcpListener::bind(addr).await?;
-                        eprintln!("smalltalk mcp listening on http://{}/mcp", listener.local_addr()?);
+                        eprintln!(
+                            "smalltalk mcp listening on http://{}/mcp",
+                            listener.local_addr()?
+                        );
                         crate::mcp::serve_http(server, listener).await
                     }
                     None => crate::mcp::serve_stdio(server).await,
@@ -379,9 +426,17 @@ fn run(cli: Cli, home: Home, env: Env) -> Result<ExitCode> {
             })?;
         }
         Command::Hook { .. } => unreachable!("handled in main"),
-        Command::InstallClaude { settings: path, command, print, uninstall } => {
+        Command::InstallClaude {
+            settings: path,
+            command,
+            print,
+            uninstall,
+        } => {
             if print {
-                println!("{}", serde_json::to_string_pretty(&settings::snippet(&command))?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&settings::snippet(&command))?
+                );
                 return Ok(ExitCode::SUCCESS);
             }
             let path = match path {
@@ -408,9 +463,17 @@ fn wait_cmd(home: Home, env: Env, args: WaitArgs) -> Result<ExitCode> {
     let app = App::open(home)?;
     let name = app.resolve_name(&env, args.name.as_deref())?;
     let opts = wait::Options {
-        filter: wait::Filter { from: args.from, token: args.token, reply_to: args.reply_to },
+        filter: wait::Filter {
+            from: args.from,
+            token: args.token,
+            reply_to: args.reply_to,
+        },
         timeout: args.timeout.map(Duration::from_secs_f64),
-        mode: if args.poll { wait::Mode::Poll } else { wait::Mode::Notify },
+        mode: if args.poll {
+            wait::Mode::Poll
+        } else {
+            wait::Mode::Notify
+        },
         poll_interval: Duration::from_millis(app.config.wait.poll_interval_ms.max(10)),
         new_only: args.new_only,
     };
@@ -465,7 +528,13 @@ fn status_cmd(home: Home, json: bool) -> Result<()> {
                 "{}  session {}  {}  {} pending",
                 r.name,
                 r.session_id,
-                if r.is_live() { "live" } else if r.stale { "ended" } else { "unreachable" },
+                if r.is_live() {
+                    "live"
+                } else if r.stale {
+                    "ended"
+                } else {
+                    "unreachable"
+                },
                 o["pending"].as_array().map(|a| a.len()).unwrap_or(0)
             );
         }
@@ -524,7 +593,11 @@ fn names_cmd(home: &Home, cmd: NamesCmd) -> Result<()> {
                 println!("{line}");
             }
         }
-        NamesCmd::Add { name, description, cwd } => {
+        NamesCmd::Add {
+            name,
+            description,
+            cwd,
+        } => {
             let cwd: Vec<String> = cwd
                 .into_iter()
                 .map(|c| {

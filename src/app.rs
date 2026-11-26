@@ -119,7 +119,12 @@ impl App {
 
     /// Ack `id`. With `name`, only that inbox; otherwise the message is found
     /// wherever it is (ids are unique), preferring `prefer`.
-    pub fn ack(&self, id: &str, name: Option<&str>, prefer: Option<&str>) -> Result<(String, bool)> {
+    pub fn ack(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        prefer: Option<&str>,
+    ) -> Result<(String, bool)> {
         let inbox = match name {
             Some(n) => n.to_string(),
             None => match self.store.find(id, prefer)? {
@@ -134,9 +139,19 @@ impl App {
     pub fn read(&self, name: &str, all: bool) -> Result<Vec<(Message, Folder)>> {
         let mut out: Vec<(Message, Folder)> = vec![];
         if all {
-            out.extend(self.store.list(name, Folder::Cur)?.into_iter().map(|m| (m, Folder::Cur)));
+            out.extend(
+                self.store
+                    .list(name, Folder::Cur)?
+                    .into_iter()
+                    .map(|m| (m, Folder::Cur)),
+            );
         }
-        out.extend(self.store.list_new(name)?.into_iter().map(|m| (m, Folder::New)));
+        out.extend(
+            self.store
+                .list_new(name)?
+                .into_iter()
+                .map(|m| (m, Folder::New)),
+        );
         out.sort_by(|a, b| a.0.id.cmp(&b.0.id));
         Ok(out)
     }

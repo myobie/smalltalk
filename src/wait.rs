@@ -34,7 +34,9 @@ impl Filter {
             return false;
         }
         if let Some(t) = &self.token {
-            let hit = m.thread.as_ref() == Some(t) || m.key.as_ref() == Some(t) || m.body.contains(t.as_str());
+            let hit = m.thread.as_ref() == Some(t)
+                || m.key.as_ref() == Some(t)
+                || m.body.contains(t.as_str());
             if !hit {
                 return false;
             }
@@ -78,7 +80,10 @@ pub fn wait(store: &Store, name: &str, opts: &Options) -> Result<Option<Message>
         let w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             let _ = tx.send(res.is_ok());
         })
-        .and_then(|mut w| w.watch(&base.join("new"), RecursiveMode::NonRecursive).map(|_| w));
+        .and_then(|mut w| {
+            w.watch(&base.join("new"), RecursiveMode::NonRecursive)
+                .map(|_| w)
+        });
         watcher = w.ok();
     }
 
@@ -142,17 +147,58 @@ mod tests {
     fn filters() {
         let msg = m("alice", "the magic word is xyzzy");
         assert!(Filter::default().matches(&msg));
-        assert!(Filter { from: Some("alice".into()), ..Default::default() }.matches(&msg));
-        assert!(!Filter { from: Some("carol".into()), ..Default::default() }.matches(&msg));
-        assert!(Filter { reply_to: Some("r1".into()), ..Default::default() }.matches(&msg));
-        assert!(!Filter { reply_to: Some("r2".into()), ..Default::default() }.matches(&msg));
-        for t in ["xyzzy", "th", "k"] {
-            assert!(Filter { token: Some(t.into()), ..Default::default() }.matches(&msg), "{t}");
-        }
-        assert!(!Filter { token: Some("plugh".into()), ..Default::default() }.matches(&msg));
         assert!(
-            !Filter { from: Some("alice".into()), token: Some("plugh".into()), ..Default::default() }
-                .matches(&msg)
+            Filter {
+                from: Some("alice".into()),
+                ..Default::default()
+            }
+            .matches(&msg)
+        );
+        assert!(
+            !Filter {
+                from: Some("carol".into()),
+                ..Default::default()
+            }
+            .matches(&msg)
+        );
+        assert!(
+            Filter {
+                reply_to: Some("r1".into()),
+                ..Default::default()
+            }
+            .matches(&msg)
+        );
+        assert!(
+            !Filter {
+                reply_to: Some("r2".into()),
+                ..Default::default()
+            }
+            .matches(&msg)
+        );
+        for t in ["xyzzy", "th", "k"] {
+            assert!(
+                Filter {
+                    token: Some(t.into()),
+                    ..Default::default()
+                }
+                .matches(&msg),
+                "{t}"
+            );
+        }
+        assert!(
+            !Filter {
+                token: Some("plugh".into()),
+                ..Default::default()
+            }
+            .matches(&msg)
+        );
+        assert!(
+            !Filter {
+                from: Some("alice".into()),
+                token: Some("plugh".into()),
+                ..Default::default()
+            }
+            .matches(&msg)
         );
     }
 
@@ -162,14 +208,27 @@ mod tests {
         let s2 = store.clone();
         let sender = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(150));
-            s2.send(NewMessage { from: "carol".into(), to: "bob".into(), body: "noise".into(), ..Default::default() })
-                .unwrap();
+            s2.send(NewMessage {
+                from: "carol".into(),
+                to: "bob".into(),
+                body: "noise".into(),
+                ..Default::default()
+            })
+            .unwrap();
             std::thread::sleep(Duration::from_millis(100));
-            s2.send(NewMessage { from: "alice".into(), to: "bob".into(), body: "signal".into(), ..Default::default() })
-                .unwrap();
+            s2.send(NewMessage {
+                from: "alice".into(),
+                to: "bob".into(),
+                body: "signal".into(),
+                ..Default::default()
+            })
+            .unwrap();
         });
         let opts = Options {
-            filter: Filter { from: Some("alice".into()), ..Default::default() },
+            filter: Filter {
+                from: Some("alice".into()),
+                ..Default::default()
+            },
             timeout: Some(Duration::from_secs(10)),
             mode,
             poll_interval: Duration::from_millis(50),
@@ -215,7 +274,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let store = Store::new(Home::new(d.path()));
         store
-            .send(NewMessage { from: "alice".into(), to: "bob".into(), body: "old".into(), ..Default::default() })
+            .send(NewMessage {
+                from: "alice".into(),
+                to: "bob".into(),
+                body: "old".into(),
+                ..Default::default()
+            })
             .unwrap();
         let mut opts = Options {
             filter: Filter::default(),

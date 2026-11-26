@@ -218,7 +218,11 @@ impl Store {
         validate_name(name)?;
         validate_id(id)?;
         for folder in [Folder::New, Folder::Cur] {
-            let path = self.home.inbox(name).join(folder.dir()).join(format!("{id}.json"));
+            let path = self
+                .home
+                .inbox(name)
+                .join(folder.dir())
+                .join(format!("{id}.json"));
             match fs::read(&path) {
                 Ok(bytes) => {
                     let m: Message = serde_json::from_slice(&bytes)
@@ -335,7 +339,12 @@ mod tests {
         let r = s.send(msg("alice", "bob", "hello")).unwrap();
         assert!(!r.duplicate);
         let inbox = dir.path().join("mail/bob");
-        assert!(inbox.join("new").join(format!("{}.json", r.message.id)).exists());
+        assert!(
+            inbox
+                .join("new")
+                .join(format!("{}.json", r.message.id))
+                .exists()
+        );
         assert_eq!(fs::read_dir(inbox.join("tmp")).unwrap().count(), 0);
         let list = s.list_new("bob").unwrap();
         assert_eq!(list.len(), 1);
@@ -361,7 +370,12 @@ mod tests {
         let a = s.send(msg("x", "bob", "1")).unwrap().message.id;
         std::thread::sleep(Duration::from_millis(2));
         let b = s.send(msg("x", "bob", "2")).unwrap().message.id;
-        let ids: Vec<_> = s.list_new("bob").unwrap().into_iter().map(|m| m.id).collect();
+        let ids: Vec<_> = s
+            .list_new("bob")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
         assert_eq!(ids, vec![a, b]);
     }
 
@@ -429,7 +443,10 @@ mod tests {
         assert!(s.list_new("bob").unwrap().is_empty());
         assert_eq!(s.list("bob", Folder::Cur).unwrap().len(), 1);
         assert!(dir.path().join(format!("mail/bob/cur/{id}.json")).exists());
-        assert!(s.ack("bob", "0192f0c4-7c1e-7cc0-8000-000000000000").is_err());
+        assert!(
+            s.ack("bob", "0192f0c4-7c1e-7cc0-8000-000000000000")
+                .is_err()
+        );
         assert_eq!(s.get("bob", &id).unwrap().unwrap().1, Folder::Cur);
     }
 

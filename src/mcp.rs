@@ -20,7 +20,12 @@ use crate::app::App;
 use crate::env::Env;
 use crate::store::NewMessage;
 
-pub const TOOL_NAMES: [&str; 4] = ["smalltalk_send", "smalltalk_read", "smalltalk_reply", "smalltalk_ack"];
+pub const TOOL_NAMES: [&str; 4] = [
+    "smalltalk_send",
+    "smalltalk_read",
+    "smalltalk_reply",
+    "smalltalk_ack",
+];
 
 #[derive(Clone)]
 pub struct Server {
@@ -33,7 +38,11 @@ pub struct Server {
 
 impl Server {
     pub fn new(app: App, name: Option<String>, allow: Option<Vec<String>>) -> Server {
-        Server { app: Arc::new(app), name, allow }
+        Server {
+            app: Arc::new(app),
+            name,
+            allow,
+        }
     }
 
     /// Build from config: `--profile` selects `[mcp.profiles.P]`, whose
@@ -66,7 +75,9 @@ impl Server {
     }
 
     pub fn allowed(&self, tool: &str) -> bool {
-        self.allow.as_ref().is_none_or(|a| a.iter().any(|t| t == tool))
+        self.allow
+            .as_ref()
+            .is_none_or(|a| a.iter().any(|t| t == tool))
     }
 
     pub fn tools(&self) -> Vec<Tool> {
@@ -78,7 +89,8 @@ impl Server {
 
     fn identity(&self, explicit: Option<String>) -> Result<String> {
         let env = Env::default();
-        self.app.resolve_name(&env, explicit.as_deref().or(self.name.as_deref()))
+        self.app
+            .resolve_name(&env, explicit.as_deref().or(self.name.as_deref()))
     }
 
     /// Execute a tool synchronously. Errors become tool errors.
@@ -124,7 +136,13 @@ impl Server {
             "smalltalk_reply" => {
                 let a: ReplyArgs = serde_json::from_value(args)?;
                 let from = self.identity(a.from)?;
-                let out = self.app.reply(&from, &a.id, a.body, a.key, a.expects_reply.unwrap_or(false))?;
+                let out = self.app.reply(
+                    &from,
+                    &a.id,
+                    a.body,
+                    a.key,
+                    a.expects_reply.unwrap_or(false),
+                )?;
                 Ok(serde_json::to_value(&out)?)
             }
             "smalltalk_ack" => {
@@ -248,7 +266,10 @@ impl ServerHandler for Server {
     ) -> Result<CallToolResponse, McpError> {
         let tool = request.name.to_string();
         if !self.allowed(&tool) || !TOOL_NAMES.contains(&tool.as_str()) {
-            return Err(McpError::invalid_params(format!("tool {tool} is not available"), None));
+            return Err(McpError::invalid_params(
+                format!("tool {tool} is not available"),
+                None,
+            ));
         }
         let args = Value::Object(request.arguments.unwrap_or_default());
         let this = self.clone();
@@ -319,7 +340,10 @@ mod tests {
 
     fn server(allow: Option<Vec<String>>) -> (tempfile::TempDir, Server) {
         let d = tempfile::tempdir().unwrap();
-        let app = App::with_config(Home::new(d.path()), Config::parse("me = \"nathan\"").unwrap());
+        let app = App::with_config(
+            Home::new(d.path()),
+            Config::parse("me = \"nathan\"").unwrap(),
+        );
         (d, Server::new(app, None, allow))
     }
 
@@ -329,9 +353,19 @@ mod tests {
         let tools = s.tools();
         assert_eq!(tools.len(), 4);
         let v = serde_json::to_value(&tools).unwrap();
-        let read = v.as_array().unwrap().iter().find(|t| t["name"] == "smalltalk_read").unwrap();
+        let read = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "smalltalk_read")
+            .unwrap();
         assert_eq!(read["annotations"]["readOnlyHint"], true);
-        let send = v.as_array().unwrap().iter().find(|t| t["name"] == "smalltalk_send").unwrap();
+        let send = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "smalltalk_send")
+            .unwrap();
         assert_eq!(send["annotations"]["readOnlyHint"], false);
         assert!(send["inputSchema"]["properties"]["key"].is_object());
     }
@@ -342,26 +376,48 @@ mod tests {
         let names: Vec<_> = s.tools().into_iter().map(|t| t.name.to_string()).collect();
         assert_eq!(names, vec!["smalltalk_send"]);
         assert!(s.call("smalltalk_read", json!({})).is_err());
-        s.call("smalltalk_send", json!({"to": "bob", "body": "hi"})).unwrap();
+        s.call("smalltalk_send", json!({"to": "bob", "body": "hi"}))
+            .unwrap();
     }
 
     #[test]
     fn call_send_read_reply_ack_with_keys() {
         let (_d, s) = server(None);
-        let a = s.call("smalltalk_send", json!({"to": "bob", "body": "hi", "key": "k", "expects_reply": true})).unwrap();
-        let b = s.call("smalltalk_send", json!({"to": "bob", "body": "hi", "key": "k"})).unwrap();
+        let a = s
+            .call(
+                "smalltalk_send",
+                json!({"to": "bob", "body": "hi", "key": "k", "expects_reply": true}),
+            )
+            .unwrap();
+        let b = s
+            .call(
+                "smalltalk_send",
+                json!({"to": "bob", "body": "hi", "key": "k"}),
+            )
+            .unwrap();
         assert_eq!(a["id"], b["id"]);
         assert_eq!(b["duplicate"], true);
         let r = s.call("smalltalk_read", json!({"name": "bob"})).unwrap();
         assert_eq!(r["messages"].as_array().unwrap().len(), 1);
         assert_eq!(r["messages"][0]["from"], "nathan");
         let id = a["id"].as_str().unwrap();
-        let rep = s.call("smalltalk_reply", json!({"id": id, "body": "yo", "from": "bob"})).unwrap();
+        let rep = s
+            .call(
+                "smalltalk_reply",
+                json!({"id": id, "body": "yo", "from": "bob"}),
+            )
+            .unwrap();
         assert_eq!(rep["to"], "nathan");
         let ack = s.call("smalltalk_ack", json!({"id": id})).unwrap();
         assert_eq!(ack["inbox"], "bob");
         assert!(s.call("smalltalk_send", json!({"to": "bob"})).is_err());
-        assert!(s.call("smalltalk_send", json!({"to": "bob", "body": "x", "bogus": 1})).is_err());
+        assert!(
+            s.call(
+                "smalltalk_send",
+                json!({"to": "bob", "body": "x", "bogus": 1})
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -381,7 +437,9 @@ mod tests {
         assert!(Server::from_config(app, Some("nope"), None).is_err());
         let mut bad = cfg;
         bad.mcp.allow_tools = Some(vec!["rm_rf".into()]);
-        assert!(Server::from_config(App::with_config(Home::new(d.path()), bad), None, None).is_err());
+        assert!(
+            Server::from_config(App::with_config(Home::new(d.path()), bad), None, None).is_err()
+        );
     }
 
     #[test]
