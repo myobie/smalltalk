@@ -192,6 +192,20 @@ fn session_start(
     name: &str,
     now: DateTime<Utc>,
 ) -> Result<Option<Value>> {
+    // One running session per name: a name is a mailbox, and two sessions
+    // reading one mailbox would race each other for its mail.
+    if let Some(held) = session::load(&app.home, name)?
+        && Some(&held.session_id) != p.session_id.as_ref()
+        && held.is_running()
+    {
+        return Ok(Some(json!({
+            "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": format!(
+                "smalltalk: the mailbox `{name}` is already open in another running session ({}). \
+                 This session will not receive its mail. Start it with SMALLTALK_NAME=<other name> to give it its own.",
+                held.session_id
+            )}
+        })));
+    }
     register(app, env, p, name, now)?;
     app.store.ensure_inbox(name)?;
     let msgs: Vec<Message> = delivery::pending(app, name)?

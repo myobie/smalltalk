@@ -278,6 +278,8 @@ pub fn confirm(app: &App, name: &str, now: DateTime<Utc>) -> Result<Vec<String>>
             s.confirmed_session = Some(a.session_id.clone());
             s.confirmed_at = Some(now);
             save(&app.home, name, &s)?;
+            // Taken in means read: move it out of `new`.
+            app.store.ack(name, &s.message_id)?;
             confirmed.push(s.message_id.clone());
         }
     }
@@ -407,6 +409,11 @@ mod tests {
         .unwrap();
         assert_eq!(confirm(&a, "bob", Utc::now()).unwrap(), vec![m.id.clone()]);
         assert!(pending(&a, "bob").unwrap().is_empty());
+        // taken in means read: it was acked automatically
+        assert!(matches!(
+            a.store.get("bob", &m.id).unwrap(),
+            Some((_, crate::store::Folder::Cur))
+        ));
         // already confirmed: not reported again
         assert!(confirm(&a, "bob", Utc::now()).unwrap().is_empty());
     }

@@ -38,6 +38,18 @@ impl Registration {
     pub fn is_live(&self) -> bool {
         !self.stale && self.token.is_some() && self.socket.as_ref().is_some_and(|s| s.exists())
     }
+
+    /// Is a running session still listening on this registration's inbox
+    /// socket? A crashed session can leave the socket file behind, so this
+    /// connects (and hangs up without sending anything) rather than checking
+    /// that the file exists.
+    pub fn is_running(&self) -> bool {
+        !self.stale
+            && self
+                .socket
+                .as_ref()
+                .is_some_and(|s| std::os::unix::net::UnixStream::connect(s).is_ok())
+    }
 }
 
 pub fn save(home: &Home, reg: &Registration) -> Result<()> {

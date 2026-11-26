@@ -320,3 +320,50 @@ fn hooks_never_fail() {
     );
     assert_eq!(out.status.code(), Some(0));
 }
+
+#[test]
+fn one_running_session_per_name() {
+    let h = setup(10);
+    let inbox = FakeInbox::start("tok-1");
+    let mut first = FakeSession::new(&h, "sess-1");
+    first.socket = Some(inbox.path.clone());
+    first.token = Some("tok-1".into());
+    first.hook("SessionStart", "session_start.json");
+
+    // A second session for the same name is turned away while the first runs.
+    let mut second = FakeSession::new(&h, "sess-2");
+    let dead = tempfile::Builder::new()
+        .prefix("st")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dead_sock = dead.path().join("dead.sock");
+    drop(std::os::unix::net::UnixListener::bind(&dead_sock).unwrap());
+    second.socket = Some(dead_sock.clone());
+    second.token = Some("tok-2".into());
+    let out = second.hook("SessionStart", "session_start.json").unwrap();
+    let ctx = out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(ctx.contains("already open"), "{ctx}");
+    assert_eq!(
+        common::read_json(&h.path("sessions/agent.json"))["session_id"],
+        "sess-1"
+    );
+
+    // The first session's own SessionStart (resume, compact) is not refused.
+    let out = first.hook("SessionStart", "session_start.json").unwrap();
+    assert!(!out.to_string().contains("already open"));
+
+    // Once the first session is gone (its socket file is left behind but
+    // nothing listens), the name can be taken.
+    let mut gone = FakeSession::new(&h, "sess-1");
+    gone.socket = Some(dead_sock.clone());
+    gone.token = Some("tok-1".into());
+    gone.hook("SessionStart", "session_start.json"); // sess-1 now points at a dead socket
+    let out = second.hook("SessionStart", "session_start.json").unwrap();
+    assert!(!out.to_string().contains("already open"), "{out}");
+    assert_eq!(
+        common::read_json(&h.path("sessions/agent.json"))["session_id"],
+        "sess-2"
+    );
+}
