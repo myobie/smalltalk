@@ -1,3 +1,3 @@
-fn main() {
-    eprintln!("smalltalk: no commands yet");
+fn main() -> std::process::ExitCode {
+    smalltalk::cli::main()
 }
