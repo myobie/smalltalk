@@ -215,6 +215,26 @@ Then it half-closes the write side. The session accepts only with
 `"crossSessionInbound": "accept"`. Acceptance can't be seen on the socket,
 which is why confirmation reads the transcript.
 
+### Background sessions (`claude --bg`) and the session's name
+
+A `claude --bg` session does **not** inherit the environment of the shell that
+started it: the background supervisor spawns it. `SMALLTALK_NAME=x claude --bg`
+therefore names nothing. Give the session its name (and `SMALLTALK_HOME`, and a
+`PATH` that finds `smalltalk`) through the settings file's `env` block, which
+Claude applies to the session's hooks and Bash commands:
+
+```json
+{
+  "env": { "SMALLTALK_NAME": "fabric-agent" },
+  "crossSessionInbound": "accept",
+  "hooks": { "...": "as above" }
+}
+```
+
+and start it with `claude --bg --settings that-file.json`. A `[names.x] cwd`
+mapping in `config.toml` also works, for sessions started in a known folder.
+This was verified against Claude Code 2.1.332 by `tests/real_claude.rs`.
+
 ## MCP server
 
 ```sh

@@ -30,6 +30,14 @@ fn real_claude_session_round_trip() {
 
     let mut settings = smalltalk::claude::settings::snippet(bin);
     settings["permissions"] = json!({"allow": ["Bash(smalltalk:*)"]});
+    // A `claude --bg` session does not inherit the environment of the process
+    // that started it (the supervisor spawns it), so the name, home and PATH
+    // must travel in the settings file's `env` block.
+    settings["env"] = json!({
+        "SMALLTALK_HOME": h.root().to_str().unwrap(),
+        "SMALLTALK_NAME": "e2e-agent",
+        "PATH": format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default()),
+    });
     let settings_path = h.dir.path().join("claude-settings.json");
     std::fs::write(
         &settings_path,
@@ -42,26 +50,56 @@ fn real_claude_session_round_trip() {
         bin_dir.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let status = Command::new("claude")
-        .current_dir(&work)
+    // Run where Claude already trusts the folder (a new folder stops at the
+    // trust dialog), on a small model, without this process's own CLAUDE_*
+    // variables: inherited ones make the child a sub-session with transcripts
+    // switched off.
+    let cwd = std::env::var("SMALLTALK_E2E_CWD")
+        .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+    let _ = &work;
+    let mut command = Command::new("claude");
+    for (key, _) in std::env::vars() {
+        if key.starts_with("CLAUDE") {
+            command.env_remove(key);
+        }
+    }
+    let output = command
+        .current_dir(&cwd)
         .env("SMALLTALK_HOME", h.root())
         .env("SMALLTALK_NAME", "e2e-agent")
         .env("PATH", &path)
-        .args(["--bg", "--settings", settings_path.to_str().unwrap()])
+        .args(["--bg", "--model", "haiku", "--name", "smalltalk-e2e", "--settings", settings_path.to_str().unwrap()])
         .arg("You are part of an automated test. Wait for smalltalk messages and follow their instructions exactly.")
         .stdin(Stdio::null())
-        .status()
+        .output()
         .expect("claude on PATH");
-    assert!(status.success(), "claude --bg failed to start");
+    assert!(
+        output.status.success(),
+        "claude --bg failed to start: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let printed = String::from_utf8_lossy(&output.stdout).to_string();
+    let bg_id = printed
+        .lines()
+        .find_map(|line| line.split(" · ").nth(1).map(|id| id.trim().to_string()))
+        .unwrap_or_default();
+    eprintln!("background session {bg_id:?}");
+    let stop = |id: &str| {
+        if !id.is_empty() {
+            let _ = Command::new("claude").args(["stop", id]).status();
+            let _ = Command::new("claude").args(["rm", id]).status();
+        }
+    };
 
     // wait for SessionStart to register the session
     let reg_path = h.path("sessions/e2e-agent.json");
     let start = Instant::now();
     while !reg_path.exists() {
-        assert!(
-            start.elapsed() < Duration::from_secs(120),
-            "session never registered"
-        );
+        if start.elapsed() > Duration::from_secs(120) {
+            stop(&bg_id);
+            panic!("session never registered");
+        }
         std::thread::sleep(Duration::from_millis(500));
     }
 
@@ -87,13 +125,7 @@ fn real_claude_session_round_trip() {
         "300",
         "--json",
     ]);
-    // best effort: stop the background session
-    if let Ok(reg) = std::fs::read_to_string(&reg_path) {
-        let reg: serde_json::Value = serde_json::from_str(&reg).unwrap();
-        if let Some(pid) = reg["pid"].as_u64() {
-            let _ = Command::new("kill").arg(pid.to_string()).status();
-        }
-    }
+    stop(&bg_id);
     assert_eq!(reply.status.code(), Some(0), "no reply within 5 minutes");
     let m: serde_json::Value = serde_json::from_slice(&reply.stdout).unwrap();
     assert!(m["body"].as_str().unwrap().contains("PONG"), "{m}");
