@@ -6,3 +6,4 @@ pub mod fsutil;
 pub mod message;
 pub mod paths;
 pub mod store;
+pub mod wait;
