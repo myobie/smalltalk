@@ -5,17 +5,21 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
+axum = "0.8.9"
 chrono = { version = "0.4.45", features = ["serde"] }
 clap = { version = "4.6.10", features = ["derive"] }
 memchr = "2.8.3"
 notify = "9.0.0"
+rmcp = { version = "3.11.0", features = ["server", "transport-io", "transport-streamable-http-server"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.2"
 thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-std", "io-util", "time"] }
 toml = "1.2.3"
 toml_edit = "0.25.21"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 
 [dev-dependencies]
+reqwest = { version = "0.13.5", features = ["json"] }
 tempfile = "3.27.0"

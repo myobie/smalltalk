@@ -87,6 +87,21 @@ pub enum Command {
     /// Block until a matching message arrives. Exit 0 with the message, 2 on
     /// timeout.
     Wait(WaitArgs),
+    /// Run an MCP server (stdio by default, or Streamable HTTP on loopback).
+    Mcp {
+        #[arg(long, conflicts_with = "listen")]
+        stdio: bool,
+        /// Serve stateless Streamable HTTP at POST /mcp on this loopback
+        /// address, e.g. 127.0.0.1:7777.
+        #[arg(long)]
+        listen: Option<std::net::SocketAddr>,
+        /// Use `[mcp.profiles.PROFILE]` from config (name, allow_tools).
+        #[arg(long)]
+        profile: Option<String>,
+        /// Identity for calls that do not name one.
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// Show Claude session registrations and delivery state.
     Status {
         #[arg(long)]
@@ -345,6 +360,24 @@ fn run(cli: Cli, home: Home, env: Env) -> Result<ExitCode> {
         }
         Command::Wait(args) => return wait_cmd(home, env, args),
         Command::Status { json } => status_cmd(home, json)?,
+        Command::Mcp { stdio: _, listen, profile, name } => {
+            let app = App::open(home)?;
+            let server = crate::mcp::Server::from_config(app, profile.as_deref(), name)?;
+            if let Some(addr) = &listen {
+                crate::mcp::check_loopback(addr)?;
+            }
+            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+            rt.block_on(async move {
+                match listen {
+                    Some(addr) => {
+                        let listener = tokio::net::TcpListener::bind(addr).await?;
+                        eprintln!("smalltalk mcp listening on http://{}/mcp", listener.local_addr()?);
+                        crate::mcp::serve_http(server, listener).await
+                    }
+                    None => crate::mcp::serve_stdio(server).await,
+                }
+            })?;
+        }
         Command::Hook { .. } => unreachable!("handled in main"),
         Command::InstallClaude { settings: path, command, print, uninstall } => {
             if print {

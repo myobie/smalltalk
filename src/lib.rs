@@ -9,6 +9,7 @@ pub mod delivery;
 pub mod env;
 pub mod fsutil;
 pub mod hooks;
+pub mod mcp;
 pub mod message;
 pub mod paths;
 pub mod session;
