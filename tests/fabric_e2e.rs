@@ -160,4 +160,70 @@ fn mail_over_real_fabric() {
     let got = message(&desk.st, "agent", &away_id);
     assert_eq!(got["body"], "while you were away");
     assert_eq!(got["from"], "x@laptop");
+
+    // 7. desk down past outbox_max_age: the message becomes a dead letter and
+    //    the sender gets a notice; with desk back, `outbox dead retry`
+    //    delivers it.
+    desk.stop();
+    laptop.ok(&["config", "set", "fabric.outbox_max_age", "2s"]);
+    laptop.ok(&["config", "set", "fabric.connect_wait_secs", "1"]);
+    let late = json(&laptop.ok(&["send", "agent@desk", "too late?", "--json"]));
+    assert_eq!(late["queued"], true, "{late}");
+    let late_id = late["id"].as_str().unwrap().to_string();
+    std::thread::sleep(Duration::from_millis(2500));
+    let r: Vec<Value> = serde_json::from_str(&laptop.ok(&["outbox", "retry", "--json"])).unwrap();
+    assert_eq!(r[0]["result"], "expired", "{r:?}");
+    assert!(
+        r[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("expired after 2s"),
+        "{r:?}"
+    );
+    let dead: Vec<Value> = serde_json::from_str(&laptop.ok(&["outbox", "dead", "--json"])).unwrap();
+    assert_eq!(dead.len(), 1);
+    assert_eq!(dead[0]["message"]["id"], late_id.as_str());
+    assert_eq!(dead[0]["kind"], "expired");
+    let notice = json(&laptop.ok(&[
+        "wait",
+        "x",
+        "--reply-to",
+        &late_id,
+        "--timeout",
+        "5",
+        "--json",
+    ]));
+    assert_eq!(notice["from"], "smalltalk");
+    assert!(
+        notice["body"].as_str().unwrap().contains("dead letters"),
+        "{notice}"
+    );
+    assert!(laptop.ok(&["status"]).contains("outbox: 0 queued, 1 dead"));
+
+    desk.start(&net);
+    laptop.ok(&["config", "set", "fabric.outbox_max_age", "3d"]);
+    laptop.ok(&["config", "set", "fabric.connect_wait_secs", "20"]);
+    let r: Vec<Value> =
+        serde_json::from_str(&laptop.ok(&["outbox", "dead", "retry", &late_id, "--json"])).unwrap();
+    if r[0]["result"] != "delivered" {
+        // desk is still being found again; the message is back in the outbox
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let r: Vec<Value> =
+                serde_json::from_str(&laptop.ok(&["outbox", "retry", "--json"])).unwrap();
+            if r.is_empty() || r[0]["result"] == "delivered" {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "never delivered: {r:?}{}",
+                desk.log_tail()
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+    let dead: Vec<Value> = serde_json::from_str(&laptop.ok(&["outbox", "dead", "--json"])).unwrap();
+    assert!(dead.is_empty());
+    let got = message(&desk.st, "agent", &late_id);
+    assert_eq!(got["body"], "too late?");
 }

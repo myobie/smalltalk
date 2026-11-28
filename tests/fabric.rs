@@ -170,7 +170,7 @@ fn unreachable_queues_then_retry_delivers() {
     let q = outbox(&h, &f);
     assert_eq!(q.len(), 1);
     assert_eq!(q[0]["message"]["id"], sent["id"]);
-    assert!(ok(&h, &f, &["status"]).contains("1 message to other machines queued"));
+    assert!(ok(&h, &f, &["status"]).contains("outbox: 1 queued, 0 dead"));
 
     // still down: stays queued, one more attempt
     let r: Vec<Value> = serde_json::from_str(&ok(&h, &f, &["outbox", "retry", "--json"])).unwrap();
@@ -201,7 +201,7 @@ fn refused_on_retry_bounces_to_the_sender() {
     let id = sent["id"].as_str().unwrap();
     f.mode("refuse");
     let r: Vec<Value> = serde_json::from_str(&ok(&h, &f, &["outbox", "retry", "--json"])).unwrap();
-    assert_eq!(r[0]["result"], "bounced");
+    assert_eq!(r[0]["result"], "refused");
     assert!(outbox(&h, &f).is_empty());
     // the bounce answers the original, so a waiting sender wakes up
     let m: Value = serde_json::from_str(&ok(
@@ -218,6 +218,53 @@ fn refused_on_retry_bounces_to_the_sender() {
             .contains("does not grant smalltalk")
     );
     assert!(m["body"].as_str().unwrap().contains("hello"));
+}
+
+#[test]
+fn dead_letter_commands() {
+    let h = TestHome::new();
+    let f = FakeFabric::new(&h);
+    let dead = |h: &TestHome| -> Vec<Value> {
+        serde_json::from_str(&ok(h, &f, &["outbox", "dead", "--json"])).unwrap()
+    };
+    // two messages refused on retry become dead letters
+    f.mode("down");
+    let a = ok(&h, &f, &["send", "agent@desk", "one", "--from", "x"]);
+    let b = ok(&h, &f, &["send", "agent@desk", "two", "--from", "x"]);
+    f.mode("refuse");
+    ok(&h, &f, &["outbox", "retry"]);
+    assert_eq!(dead(&h).len(), 2);
+    assert_eq!(dead(&h)[0]["kind"], "refused");
+    assert!(ok(&h, &f, &["status"]).contains("outbox: 0 queued, 2 dead"));
+    // retry one by id once the peer accepts
+    f.mode("ok");
+    let r: Vec<Value> = serde_json::from_str(&ok(
+        &h,
+        &f,
+        &["outbox", "dead", "retry", a.trim(), "--json"],
+    ))
+    .unwrap();
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0]["result"], "delivered");
+    assert_eq!(r[0]["id"], a.trim());
+    assert_eq!(dead(&h).len(), 1);
+    // drop the rest
+    let out: Value =
+        serde_json::from_str(&ok(&h, &f, &["outbox", "dead", "drop", "--all", "--json"])).unwrap();
+    assert_eq!(out["dropped"], serde_json::json!([b.trim()]));
+    assert!(dead(&h).is_empty());
+    // an id or --all is required, not both
+    assert!(!run(&h, &f, &["outbox", "dead", "drop"]).status.success());
+    assert!(
+        !run(&h, &f, &["outbox", "dead", "retry", a.trim(), "--all"])
+            .status
+            .success()
+    );
+    assert!(
+        !run(&h, &f, &["outbox", "dead", "drop", a.trim()])
+            .status
+            .success()
+    );
 }
 
 #[test]

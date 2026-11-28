@@ -337,9 +337,9 @@ impl Store {
     }
 
     /// Has `from` replied to message `id`: in any inbox here, or by mail to
-    /// another machine (delivered or still in the outbox)?
+    /// another machine (delivered, queued, or dead)?
     pub fn has_reply(&self, id: &str, from: &str) -> Result<bool> {
-        for m in crate::outbox::sent_and_queued(&self.home)? {
+        for m in crate::outbox::all_remote(&self.home)? {
             if m.from == from && m.in_reply_to.as_deref() == Some(id) {
                 return Ok(true);
             }

@@ -45,6 +45,52 @@ pub struct FabricConfig {
     pub connect_wait_secs: f64,
     /// Minimum time between automatic outbox retries, in seconds.
     pub retry_secs: u64,
+    /// A queued message older than this (from when it was first queued)
+    /// moves to the dead letters at the next retry. A duration such as
+    /// `3d`, `12h`, `1h30m`, `90s`.
+    pub outbox_max_age: String,
+}
+
+impl FabricConfig {
+    pub fn outbox_max_age(&self) -> Result<chrono::Duration> {
+        parse_duration(&self.outbox_max_age).context("fabric.outbox_max_age")
+    }
+}
+
+/// Parse a duration: one or more `<number><unit>` with units `s`, `m`, `h`,
+/// `d` (`3d`, `1h30m`, `90s`). Must be more than zero.
+pub fn parse_duration(s: &str) -> Result<chrono::Duration> {
+    let mut total: i64 = 0;
+    let mut num = String::new();
+    for c in s.trim().chars() {
+        if c.is_ascii_digit() {
+            num.push(c);
+            continue;
+        }
+        let unit: i64 = match c {
+            's' => 1,
+            'm' => 60,
+            'h' => 3600,
+            'd' => 86400,
+            _ => bail!("invalid duration {s:?}: use e.g. 3d, 12h, 1h30m, 90s"),
+        };
+        if num.is_empty() {
+            bail!("invalid duration {s:?}: a unit needs a number before it");
+        }
+        let n: i64 = num.parse().context("duration number too large")?;
+        total = n
+            .checked_mul(unit)
+            .and_then(|x| total.checked_add(x))
+            .context("duration too large")?;
+        num.clear();
+    }
+    if !num.is_empty() {
+        bail!("invalid duration {s:?}: {num} needs a unit (s, m, h or d)");
+    }
+    if total <= 0 {
+        bail!("invalid duration {s:?}: must be more than zero");
+    }
+    Ok(chrono::Duration::seconds(total))
 }
 
 impl Default for FabricConfig {
@@ -52,6 +98,7 @@ impl Default for FabricConfig {
         FabricConfig {
             connect_wait_secs: 5.0,
             retry_secs: 30,
+            outbox_max_age: "3d".into(),
         }
     }
 }
@@ -168,6 +215,7 @@ impl Config {
         for name in self.names.keys() {
             validate_name(name)?;
         }
+        self.fabric.outbox_max_age()?;
         Ok(())
     }
 
@@ -234,6 +282,7 @@ pub fn template(me: Option<&str>) -> String {
 # [fabric]
 # connect_wait_secs = 5     # wait this long for an away peer, then queue in the outbox
 # retry_secs = 30           # retry the outbox at most this often
+# outbox_max_age = "3d"     # then a queued message moves to the dead letters
 "#
     )
 }
@@ -451,6 +500,30 @@ mod tests {
         f.set("delivery.grace_secs", "\"soon\"").unwrap();
         assert!(f.save().is_err());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_duration("3d").unwrap().num_seconds(), 3 * 86400);
+        assert_eq!(parse_duration("1h30m").unwrap().num_seconds(), 5400);
+        assert_eq!(parse_duration("90s").unwrap().num_seconds(), 90);
+        assert_eq!(parse_duration(" 2s ").unwrap().num_seconds(), 2);
+        for bad in [
+            "",
+            "3",
+            "d",
+            "3w",
+            "0s",
+            "-1d",
+            "1.5h",
+            "99999999999999999999d",
+        ] {
+            assert!(parse_duration(bad).is_err(), "{bad}");
+        }
+        assert!(Config::parse("[fabric]\noutbox_max_age = \"soon\"").is_err());
+        let c = Config::parse("[fabric]\noutbox_max_age = \"2s\"").unwrap();
+        assert_eq!(c.fabric.outbox_max_age().unwrap().num_seconds(), 2);
+        assert_eq!(Config::default().fabric.outbox_max_age, "3d");
     }
 
     #[test]

@@ -76,7 +76,7 @@ Mail from another machine ([fabric.md](fabric.md)) is stored and poked by
 the receiving machine's `fabric-smalltalk serve`, then follows exactly these
 steps. Its sender reads `name@peer`, and the `smalltalk reply <id>` shown in
 the text sends the reply back over fabric. A reply that is still in the
-outbox counts as sent for owed-reply reminders.
+outbox (or a dead letter) counts as sent for owed-reply reminders.
 
 Automatic redelivery stops after `max_attempts`. `smalltalk status` shows
 what is still pending. Hooks always exit 0 and print nothing on error. Errors

@@ -20,7 +20,7 @@ Machine-local durable mailbox (maildir) for agent sessions and people. Rust: the
 - `src/delivery.rs` delivery state + confirmation; `src/hooks.rs` hook handlers
 - `src/mcp.rs` rmcp server (stdio + loopback stateless HTTP)
 - `src/cli.rs` clap CLI (also the `fabric-smalltalk` plugin binary's entry); `src/app.rs` shared operations
-- `src/fabric.rs` mail between machines: wire frame, plugin side (`serve`, parts), `fabric connect` client; `src/outbox.rs` outbox, sent record, retries, bounces
+- `src/fabric.rs` mail between machines: wire frame, plugin side (`serve`, parts), `fabric connect` client; `src/outbox.rs` outbox, sent record, retries, dead letters
 - `tests/` integration tests that spawn the binary with temp homes (`tests/common/mod.rs` has the fake inbox socket and fake session helpers; `tests/common/fabric.rs` runs two real fabric daemons on loopback)
 
 ## Rules

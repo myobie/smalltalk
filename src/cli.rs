@@ -212,6 +212,41 @@ pub enum OutboxCmd {
     },
     /// Give up on a queued message.
     Drop { id: String },
+    /// Dead letters: mail that expired (`[fabric] outbox_max_age`) or was
+    /// refused on retry. Lists them by default.
+    Dead {
+        #[command(subcommand)]
+        cmd: Option<DeadCmd>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DeadCmd {
+    /// List dead letters (the default).
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Put dead letters back in the outbox with a fresh clock and try them now.
+    Retry {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        id: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete dead letters for good.
+    Drop {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        id: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -689,6 +724,42 @@ fn run_fabric(bin: &std::path::Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn print_retried(
+    results: &[(crate::outbox::Entry, crate::outbox::Retried)],
+    json: bool,
+) -> Result<()> {
+    use crate::outbox::Retried;
+    if json {
+        let v: Vec<_> = results
+            .iter()
+            .map(|(e, r)| {
+                let mut v = serde_json::to_value(r).expect("serializes");
+                v["id"] = e.message.id.clone().into();
+                v["to"] = e.message.to.clone().into();
+                v
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&v)?);
+    } else if results.is_empty() {
+        eprintln!("nothing to retry");
+    } else {
+        for (e, r) in results {
+            let (what, why) = match r {
+                Retried::Delivered => ("delivered", String::new()),
+                Retried::StillQueued { reason } => ("still queued", format!(": {reason}")),
+                Retried::Refused { reason } => {
+                    ("refused, now a dead letter", format!(": {reason}"))
+                }
+                Retried::Expired { reason } => {
+                    ("expired, now a dead letter", format!(": {reason}"))
+                }
+            };
+            println!("{}  to {}  {what}{why}", e.message.id, e.message.to);
+        }
+    }
+    Ok(())
+}
+
 fn outbox_cmd(home: Home, env: &Env, cmd: Option<OutboxCmd>, json: bool) -> Result<()> {
     use crate::outbox;
     let app = App::open(home)?.with_env(env);
@@ -724,37 +795,68 @@ fn outbox_cmd(home: Home, env: &Env, cmd: Option<OutboxCmd>, json: bool) -> Resu
                 return Ok(());
             }
             let results = outbox::retry(&app, true)?.unwrap_or_default();
-            if json || j {
-                let v: Vec<_> = results
-                    .iter()
-                    .map(|(e, r)| {
-                        let mut v = serde_json::to_value(r).expect("serializes");
-                        v["id"] = e.message.id.clone().into();
-                        v["to"] = e.message.to.clone().into();
-                        v
-                    })
-                    .collect();
-                println!("{}", serde_json::to_string_pretty(&v)?);
-            } else if results.is_empty() {
-                eprintln!("the outbox is empty");
-            } else {
-                for (e, r) in &results {
-                    let (what, why) = match r {
-                        outbox::Retried::Delivered => ("delivered", String::new()),
-                        outbox::Retried::StillQueued { reason } => {
-                            ("still queued", format!(": {reason}"))
-                        }
-                        outbox::Retried::Bounced { reason } => ("bounced", format!(": {reason}")),
-                    };
-                    println!("{}  to {}  {what}{why}", e.message.id, e.message.to);
-                }
-            }
+            print_retried(&results, json || j)?;
         }
         OutboxCmd::Drop { id } => {
             if !outbox::drop_entry(&app.home, &id)? {
                 bail!("{id} is not in the outbox");
             }
         }
+        OutboxCmd::Dead { cmd, json: dj } => match cmd.unwrap_or(DeadCmd::List { json: dj }) {
+            DeadCmd::List { json: j } => {
+                let entries = outbox::dead(&app.home)?;
+                if json || dj || j {
+                    println!("{}", serde_json::to_string_pretty(&entries)?);
+                } else if entries.is_empty() {
+                    eprintln!("no dead letters");
+                } else {
+                    for d in &entries {
+                        println!(
+                            "{}  to {}  {:?} {}  {}",
+                            d.entry.message.id,
+                            d.entry.message.to,
+                            d.kind,
+                            d.dead_at.to_rfc3339(),
+                            d.reason
+                        );
+                    }
+                }
+            }
+            DeadCmd::Retry {
+                id,
+                all: _,
+                json: j,
+            } => {
+                let ids: Vec<String> = id.into_iter().collect();
+                let results = outbox::retry_dead(&app, &ids)?;
+                print_retried(&results, json || dj || j)?;
+            }
+            DeadCmd::Drop {
+                id,
+                all: _,
+                json: j,
+            } => {
+                let ids: Vec<String> = match id {
+                    Some(id) => {
+                        if !outbox::drop_dead(&app.home, &id)? {
+                            bail!("{id} is not in the dead letters");
+                        }
+                        vec![id]
+                    }
+                    None => {
+                        let mut v = vec![];
+                        for d in outbox::dead(&app.home)? {
+                            outbox::drop_dead(&app.home, &d.entry.message.id)?;
+                            v.push(d.entry.message.id);
+                        }
+                        v
+                    }
+                };
+                if json || dj || j {
+                    println!("{}", serde_json::json!({ "dropped": ids }));
+                }
+            }
+        },
     }
     Ok(())
 }
@@ -825,10 +927,10 @@ fn status_cmd(home: Home, env: &Env, json: bool) -> Result<()> {
     }
     if !json {
         let queued = crate::outbox::list(&app.home)?.len();
-        if queued > 0 {
+        let dead = crate::outbox::dead(&app.home)?.len();
+        if queued > 0 || dead > 0 {
             println!(
-                "{queued} message{} to other machines queued (smalltalk outbox)",
-                if queued == 1 { "" } else { "s" }
+                "outbox: {queued} queued, {dead} dead (smalltalk outbox, smalltalk outbox dead)"
             );
         }
     }

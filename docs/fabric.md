@@ -108,16 +108,32 @@ smalltalk outbox drop ID        # give up on one
 ```
 
 Retries are safe to repeat: the receiver keeps the id and ignores one it
-already has. If a peer refuses a queued message on retry (its grant was
-removed, the mailbox is gone), the message is **bounced**: it leaves the
-outbox, and a message from `smalltalk` lands in the sender's own inbox with
-the reason and the original text, `in_reply_to` set to the original id (so a
-`wait --reply-to` wakes up). Nothing is dropped silently.
+already has.
+
+### Dead letters
+
+A queued message moves to `dead/` when a retry finds it older than `[fabric]
+outbox_max_age` (default `3d`, counted from when it was first queued; reason
+`expired after 3d, last error: ...`), or when the peer refuses it on retry
+(its grant was removed, the mailbox is gone). Either way a notice from
+`smalltalk` lands in the sender's own inbox saying which, with the reason,
+the original text, and the command to try again; its `in_reply_to` is the
+original id, so a `wait --reply-to` wakes up. Nothing is dropped silently.
+
+```sh
+smalltalk outbox dead                      # list (kind: expired or refused)
+smalltalk outbox dead retry ID|--all       # back to the outbox with a fresh clock, tried now
+smalltalk outbox dead drop ID|--all        # delete for good
+```
+
+All take `--json`. `smalltalk status` shows how many messages are queued and
+dead.
 
 ```toml
-[fabric]
-connect_wait_secs = 5   # how long a send waits for an away peer before queueing
-retry_secs = 30         # automatic retries at most this often
+[fabric]                  # or: smalltalk config set fabric.<key> <value>
+connect_wait_secs = 5     # how long a send waits for an away peer before queueing
+retry_secs = 30           # automatic retries at most this often
+outbox_max_age = "3d"     # then a queued message becomes a dead letter (s, m, h, d; e.g. 1h30m)
 ```
 
 ## The wire
@@ -146,7 +162,8 @@ created on demand), `internal` (retried by the sender).
 `tests/fabric_e2e.rs` starts two real `fabric daemon`s with their own short
 `/tmp` homes and smalltalk homes, on a loopback relay and discovery server
 (`fabric-test-network`, one of fabric's test programs), and covers delivery
-into a live session, replies, part grants, refusals and the outbox. It uses
+into a live session, replies, part grants, refusals, the outbox, and dead
+letters (expiry with a short `outbox_max_age`, then `outbox dead retry`). It uses
 `FABRIC_BIN` (with `fabric-test-network` beside it or at
 `FABRIC_TEST_NETWORK_BIN`), else builds the fabric checkout at `FABRIC_SRC`
 (default `~/Developer/github.com/myobie/fabric--plugins`), else fails;

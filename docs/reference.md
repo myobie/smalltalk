@@ -12,11 +12,12 @@
 | `smalltalk ack ID [--name NAME]` | Mark read: move from `new` to `cur`. Without `--name` the message is found by id. |
 | `smalltalk reply ID BODY\|- [--from NAME] [--key K] [--expects-reply] [--json]` | Send to the original sender (over fabric for `name@peer`) with `in_reply_to` set and the thread carried over. |
 | `smalltalk wait [NAME] [--from X] [--token T] [--reply-to ID] [--timeout SECS] [--new-only] [--ack] [--poll] [--json]` | Block until a matching unread message is in NAME's inbox. Exits 0 and prints it, or exits 2 on timeout. |
-| `smalltalk status [--json]` | Registered Claude sessions and their undelivered mail. |
+| `smalltalk status [--json]` | Registered Claude sessions and their undelivered mail; without `--json`, also how many messages are queued and dead in the outbox. |
 | `smalltalk install-claude [--settings PATH] [--command CMD] [--print] [--uninstall]` | Merge hooks and `crossSessionInbound` into a Claude settings file (default `~/.claude/settings.json`). |
 | `smalltalk fabric install [--print] [--uninstall] [--program PATH]` | Expose this machine's mailboxes on fabric (`fabric expose smalltalk --exec --plugin smalltalk -- fabric-smalltalk serve --home HOME`) and print how to grant a peer. `--print` prints the `[[exposes]]` entry instead. |
 | `smalltalk fabric serve` / `smalltalk fabric parts [--json]` | The plugin side, also `fabric-smalltalk serve [--home DIR]` / `parts`. `serve` is run by the fabric daemon per stream. |
 | `smalltalk outbox [list] [--json]` / `outbox retry [--json]` / `outbox drop ID` | Mail to `name@peer` waiting for its peer: list, retry now, give up. |
+| `smalltalk outbox dead [list] [--json]` / `outbox dead retry ID\|--all [--json]` / `outbox dead drop ID\|--all [--json]` | Dead letters (expired after `outbox_max_age`, or refused on retry): list, put back with a fresh clock and try now, delete. |
 | `smalltalk hook EVENT` | Claude Code hook entry point (`SessionStart`, `PostToolUse`, `Stop`, `SessionEnd`). |
 | `smalltalk mcp [--stdio \| --listen 127.0.0.1:PORT] [--profile P] [--name N]` | MCP server. |
 
@@ -65,6 +66,7 @@ delivery/<name>/<id>.json      per-message delivery state
 delivery/<name>/.lock          lock for delivery state updates
 outbox/<id>.json               mail to name@peer waiting for its peer (message, attempts, last error)
 outbox/.lock, outbox/.last_retry   retry lock and time of the last retry
+dead/<id>.json                 dead letters: the outbox entry plus dead_at, kind (expired|refused), reason
 sent/<id>.json                 mail delivered to other machines (matches replies)
 hook.log                       hook and background outbox retry errors (hooks never fail Claude)
 ```
@@ -127,6 +129,7 @@ allow_tools = ["smalltalk_send"]
 [fabric]                           # mail to name@peer (docs/fabric.md)
 connect_wait_secs = 5              # wait this long for an away peer, then queue in the outbox
 retry_secs = 30                    # automatic outbox retries at most this often
+outbox_max_age = "3d"              # then a queued message becomes a dead letter (s, m, h, d)
 ```
 
 `FABRIC_BIN` names the fabric binary (default: `fabric` on `PATH`).

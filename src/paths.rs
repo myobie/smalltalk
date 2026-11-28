@@ -57,6 +57,10 @@ impl Home {
     pub fn outbox_dir(&self) -> PathBuf {
         self.root.join("outbox")
     }
+    /// Mail to other machines that expired or was refused (dead letters).
+    pub fn dead_dir(&self) -> PathBuf {
+        self.root.join("dead")
+    }
     /// Mail delivered to other machines (kept so replies can be matched).
     pub fn sent_dir(&self) -> PathBuf {
         self.root.join("sent")

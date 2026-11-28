@@ -6,15 +6,20 @@
 //! outbox/.lock         held while the outbox is retried
 //! outbox/.last_retry   when it was last retried (RFC 3339)
 //! sent/<id>.json       the message, as delivered
+//! dead/<id>.json       an outbox entry plus "dead_at", "kind" (expired|refused), "reason"
 //! ```
 //!
 //! A send to `name@peer` whose peer cannot be reached goes to the outbox.
 //! Later smalltalk runs (send, reply, read, wait, status, hooks, MCP calls)
 //! start a background `smalltalk outbox retry` at most every `[fabric]
 //! retry_secs`; `smalltalk outbox retry` does it now. Retries are safe: the
-//! receiver keeps the message id and ignores one it already has. A peer that
-//! refuses a queued message (grant removed, mailbox gone) bounces it into
-//! the sender's own inbox, from `smalltalk`, in reply to the original id.
+//! receiver keeps the message id and ignores one it already has.
+//!
+//! A queued message older than `[fabric] outbox_max_age` (from when it was
+//! first queued), or one a peer refuses on retry (grant removed, mailbox
+//! gone), moves to `dead/`, and a notice goes into the sender's own inbox,
+//! from `smalltalk`, in reply to the original id. `smalltalk outbox dead
+//! retry` puts a dead letter back with a fresh clock.
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -45,6 +50,42 @@ pub struct Entry {
     pub last_attempt_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+}
+
+/// Why a message is in the dead letters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeadKind {
+    Expired,
+    Refused,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeadEntry {
+    #[serde(flatten)]
+    pub entry: Entry,
+    pub dead_at: DateTime<Utc>,
+    pub kind: DeadKind,
+    pub reason: String,
+}
+
+fn dead_path(home: &Home, id: &str) -> PathBuf {
+    home.dead_dir().join(format!("{id}.json"))
+}
+
+/// Dead letters, oldest first.
+pub fn dead(home: &Home) -> Result<Vec<DeadEntry>> {
+    read_dir_json(&home.dead_dir())
+}
+
+/// Delete a dead letter for good. Returns whether it was there.
+pub fn drop_dead(home: &Home, id: &str) -> Result<bool> {
+    validate_id(id)?;
+    match std::fs::remove_file(dead_path(home, id)) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn entry_path(home: &Home, id: &str) -> PathBuf {
@@ -98,6 +139,14 @@ pub fn sent(home: &Home) -> Result<Vec<Message>> {
 pub fn sent_and_queued(home: &Home) -> Result<Vec<Message>> {
     let mut out = sent(home)?;
     out.extend(list(home)?.into_iter().map(|e| e.message));
+    Ok(out)
+}
+
+/// Everything sent from here to another machine: delivered, queued or dead.
+/// Used to tell whether a reply was written.
+pub fn all_remote(home: &Home) -> Result<Vec<Message>> {
+    let mut out = sent_and_queued(home)?;
+    out.extend(dead(home)?.into_iter().map(|d| d.entry.message));
     Ok(out)
 }
 
@@ -215,17 +264,47 @@ pub fn send_remote(app: &App, new: NewMessage, name: &str, peer: &str) -> Result
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Retried {
     Delivered,
-    StillQueued { reason: String },
-    Bounced { reason: String },
+    StillQueued {
+        reason: String,
+    },
+    /// Refused by the peer: moved to the dead letters.
+    Refused {
+        reason: String,
+    },
+    /// Older than `outbox_max_age`: moved to the dead letters.
+    Expired {
+        reason: String,
+    },
 }
 
-/// Hand a refused message back to its sender's inbox.
-fn bounce(app: &App, msg: &Message, reason: &str) -> Result<()> {
+/// Move a queued message to the dead letters and tell its sender.
+fn kill(app: &App, e: &Entry, kind: DeadKind, reason: &str) -> Result<()> {
+    write_json(
+        &dead_path(&app.home, &e.message.id),
+        &DeadEntry {
+            entry: e.clone(),
+            dead_at: Utc::now(),
+            kind,
+            reason: reason.to_string(),
+        },
+    )?;
+    drop_entry(&app.home, &e.message.id)?;
+    notify_sender(app, &e.message, kind, reason)
+}
+
+/// The notice in the sender's own inbox.
+fn notify_sender(app: &App, msg: &Message, kind: DeadKind, reason: &str) -> Result<()> {
+    let what = match kind {
+        DeadKind::Expired => "expired undelivered",
+        DeadKind::Refused => "was refused",
+    };
     let body = format!(
-        "Your message {} to {} could not be delivered: {reason}\n\nIt said:\n\n{}",
-        msg.id,
-        msg.to,
-        msg.body.trim_end()
+        "Your message {id} to {to} {what}: {reason}\n\n\
+         It is in the dead letters. To try again: smalltalk outbox dead retry {id}\n\n\
+         It said:\n\n{body}",
+        id = msg.id,
+        to = msg.to,
+        body = msg.body.trim_end()
     );
     app.send(NewMessage {
         from: BOUNCE_FROM.into(),
@@ -278,17 +357,27 @@ pub fn retry(app: &App, wait_for_lock: bool) -> Result<Option<Vec<(Entry, Retrie
     touch_last_retry(&app.home, Utc::now())?;
     let mut down: HashSet<String> = HashSet::new();
     let mut out = vec![];
+    let max_age = app.config.fabric.outbox_max_age()?;
     for mut e in list(&app.home)? {
         let (name, peer) = match Address::parse(&e.message.to) {
             Ok(Address::Remote { name, peer }) => (name, peer),
             _ => {
                 let reason = format!("{:?} is not a name@peer address", e.message.to);
-                bounce(app, &e.message, &reason)?;
-                drop_entry(&app.home, &e.message.id)?;
-                out.push((e, Retried::Bounced { reason }));
+                kill(app, &e, DeadKind::Refused, &reason)?;
+                out.push((e, Retried::Refused { reason }));
                 continue;
             }
         };
+        if Utc::now() - e.queued_at >= max_age {
+            let reason = format!(
+                "expired after {}, last error: {}",
+                app.config.fabric.outbox_max_age,
+                e.last_error.as_deref().unwrap_or("none")
+            );
+            kill(app, &e, DeadKind::Expired, &reason)?;
+            out.push((e, Retried::Expired { reason }));
+            continue;
+        }
         if down.contains(&peer) {
             let reason = e.last_error.clone().unwrap_or_default();
             out.push((e, Retried::StillQueued { reason }));
@@ -305,9 +394,8 @@ pub fn retry(app: &App, wait_for_lock: bool) -> Result<Option<Vec<(Entry, Retrie
                 Retried::Delivered
             }
             Outcome::Refused(reason) => {
-                bounce(app, &e.message, &reason)?;
-                drop_entry(&app.home, &e.message.id)?;
-                Retried::Bounced { reason }
+                kill(app, &e, DeadKind::Refused, &reason)?;
+                Retried::Refused { reason }
             }
             Outcome::Unreachable(reason) => {
                 down.insert(peer);
@@ -321,6 +409,46 @@ pub fn retry(app: &App, wait_for_lock: bool) -> Result<Option<Vec<(Entry, Retrie
         out.push((e, result));
     }
     Ok(Some(out))
+}
+
+/// Put dead letters back in the outbox with a fresh clock (queued now, no
+/// attempts), then retry the outbox. `ids` empty means every dead letter.
+/// Returns the retry results for those messages.
+pub fn retry_dead(app: &App, ids: &[String]) -> Result<Vec<(Entry, Retried)>> {
+    let all = dead(&app.home)?;
+    let chosen: Vec<DeadEntry> = if ids.is_empty() {
+        all
+    } else {
+        let mut v = vec![];
+        for id in ids {
+            match all.iter().find(|d| &d.entry.message.id == id) {
+                Some(d) => v.push(d.clone()),
+                None => bail!("{id} is not in the dead letters"),
+            }
+        }
+        v
+    };
+    let mut moved = HashSet::new();
+    for d in chosen {
+        let e = Entry {
+            message: d.entry.message,
+            queued_at: Utc::now(),
+            attempts: 0,
+            last_attempt_at: None,
+            last_error: None,
+        };
+        write_json(&entry_path(&app.home, &e.message.id), &e)?;
+        drop_dead(&app.home, &e.message.id)?;
+        moved.insert(e.message.id);
+    }
+    if moved.is_empty() {
+        return Ok(vec![]);
+    }
+    let results = retry(app, true)?.unwrap_or_default();
+    Ok(results
+        .into_iter()
+        .filter(|(e, _)| moved.contains(&e.message.id))
+        .collect())
 }
 
 /// Is a background retry due: something queued, and no retry within
@@ -462,18 +590,144 @@ mod tests {
     }
 
     #[test]
-    fn bad_address_bounces_to_sender() {
+    fn bad_address_goes_to_dead_letters_with_a_notice() {
         let (_d, a) = app();
         let m = msg("x", "agent");
         queue(&a.home, &m, "?").unwrap();
         let r = retry(&a, true).unwrap().unwrap();
-        assert!(matches!(r[0].1, Retried::Bounced { .. }));
+        assert!(matches!(r[0].1, Retried::Refused { .. }));
         let inbox = a.store.list_new("x").unwrap();
         assert_eq!(inbox.len(), 1);
         assert_eq!(inbox[0].from, BOUNCE_FROM);
         assert_eq!(inbox[0].in_reply_to.as_deref(), Some(m.id.as_str()));
-        assert!(inbox[0].body.contains("could not be delivered"));
+        assert!(inbox[0].body.contains("was refused"));
+        assert!(inbox[0].body.contains("dead letters"));
         assert!(list(&a.home).unwrap().is_empty());
+        let d = dead(&a.home).unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].kind, DeadKind::Refused);
+        assert_eq!(d[0].entry.message, m);
+    }
+
+    /// A fake fabric script: `refuse` exits 77, `ok` answers like the plugin.
+    fn fake_fabric(a: &mut App, d: &tempfile::TempDir, mode: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let p = d.path().join(format!("fabric-{mode}"));
+        let body = match mode {
+            "refuse" => {
+                "cat >/dev/null; echo 'Error: fabric:peer_not_permitted_for_service no' >&2; exit 77"
+            }
+            _ => {
+                "id=$(sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p'); printf '{\"v\":1,\"ok\":true,\"id\":\"%s\"}\\n' \"$id\""
+            }
+        };
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        a.fabric_bin = p;
+    }
+
+    fn age(a: &App, id: &str, secs: i64) {
+        let path = entry_path(&a.home, id);
+        let mut e: Entry = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        e.queued_at = Utc::now() - chrono::Duration::seconds(secs);
+        write_json(&path, &e).unwrap();
+    }
+
+    #[test]
+    fn expiry_boundary() {
+        let (_d, mut a) = app();
+        a.config.fabric.outbox_max_age = "1h".into();
+        let young = msg("x", "agent@desk");
+        let old = msg("x", "other@desk");
+        queue(&a.home, &young, "away").unwrap();
+        queue(&a.home, &old, "desk is unreachable").unwrap();
+        age(&a, &young.id, 3600 - 30);
+        age(&a, &old.id, 3600);
+        let r = retry(&a, true).unwrap().unwrap();
+        let by_id = |id: &str| {
+            r.iter()
+                .find(|(e, _)| e.message.id == id)
+                .unwrap()
+                .1
+                .clone()
+        };
+        assert!(matches!(by_id(&young.id), Retried::StillQueued { .. }));
+        match by_id(&old.id) {
+            Retried::Expired { reason } => {
+                assert!(reason.contains("expired after 1h"), "{reason}");
+                assert!(reason.contains("desk is unreachable"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(list(&a.home).unwrap().len(), 1);
+        let d = dead(&a.home).unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].kind, DeadKind::Expired);
+        let notice = &a.store.list_new("x").unwrap()[0];
+        assert!(
+            notice.body.contains("expired undelivered"),
+            "{}",
+            notice.body
+        );
+        assert_eq!(notice.in_reply_to.as_deref(), Some(old.id.as_str()));
+    }
+
+    #[test]
+    fn refusal_on_retry_goes_to_dead_letters() {
+        let (d, mut a) = app();
+        fake_fabric(&mut a, &d, "refuse");
+        let m = msg("x", "agent@desk");
+        queue(&a.home, &m, "away").unwrap();
+        let r = retry(&a, true).unwrap().unwrap();
+        assert!(
+            matches!(&r[0].1, Retried::Refused { reason } if reason.contains("does not grant"))
+        );
+        assert!(list(&a.home).unwrap().is_empty());
+        assert_eq!(dead(&a.home).unwrap()[0].kind, DeadKind::Refused);
+        assert!(
+            a.store.list_new("x").unwrap()[0]
+                .body
+                .contains("was refused")
+        );
+    }
+
+    #[test]
+    fn dead_retry_resets_the_clock_and_delivers() {
+        let (d, mut a) = app();
+        a.config.fabric.outbox_max_age = "1h".into();
+        let m = msg("x", "agent@desk");
+        queue(&a.home, &m, "away").unwrap();
+        age(&a, &m.id, 7200);
+        retry(&a, true).unwrap();
+        assert_eq!(dead(&a.home).unwrap().len(), 1);
+        // still unreachable: back in the outbox, young again, not re-expired
+        let r = retry_dead(&a, std::slice::from_ref(&m.id)).unwrap();
+        assert!(matches!(r[0].1, Retried::StillQueued { .. }), "{r:?}");
+        let e = &list(&a.home).unwrap()[0];
+        assert!(Utc::now() - e.queued_at < chrono::Duration::seconds(60));
+        assert_eq!(e.attempts, 1);
+        assert!(dead(&a.home).unwrap().is_empty());
+        // dead again, then retried with a working peer
+        age(&a, &m.id, 7200);
+        retry(&a, true).unwrap();
+        fake_fabric(&mut a, &d, "ok");
+        let r = retry_dead(&a, &[]).unwrap();
+        assert_eq!(r[0].1, Retried::Delivered);
+        assert!(dead(&a.home).unwrap().is_empty());
+        assert!(list(&a.home).unwrap().is_empty());
+        assert_eq!(sent(&a.home).unwrap()[0].id, m.id);
+        assert!(retry_dead(&a, &["0192f0c4-7c1e-7cc0-8000-000000000000".into()]).is_err());
+    }
+
+    #[test]
+    fn drop_dead_letters() {
+        let (_d, a) = app();
+        let m = msg("x", "agent");
+        queue(&a.home, &m, "?").unwrap();
+        retry(&a, true).unwrap();
+        assert!(drop_dead(&a.home, &m.id).unwrap());
+        assert!(!drop_dead(&a.home, &m.id).unwrap());
+        assert!(dead(&a.home).unwrap().is_empty());
     }
 
     #[test]
