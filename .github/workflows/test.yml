@@ -1,0 +1,36 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Install fabric and its test network helper
+        # fabric for the end-to-end test, and fabric-test-network (one of
+        # fabric's test programs, not in its release archive) for a loopback
+        # relay and discovery server.
+        run: |
+          cargo install --locked --git https://github.com/myobie/fabric --branch main fabric fabric-testbins
+          echo "FABRIC_BIN=$HOME/.cargo/bin/fabric" >> "$GITHUB_ENV"
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      # FABRIC_BIN is set, so tests/fabric_e2e.rs runs against real daemons
+      # and fails (never skips) if they do not work.
+      - run: cargo test

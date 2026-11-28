@@ -101,6 +101,7 @@ impl Server {
         if !self.allowed(tool) {
             bail!("tool {tool} is not allowed by this server's configuration");
         }
+        crate::outbox::kick(&self.app);
         match tool {
             "smalltalk_send" => {
                 let a: SendArgs = serde_json::from_value(args)?;
@@ -196,9 +197,9 @@ fn tool_definitions() -> Vec<Tool> {
     let defs = json!([
         {
             "name": "smalltalk_send",
-            "description": "Send a message to a smalltalk inbox (a person or agent session on this machine).",
+            "description": "Send a message to a smalltalk inbox: `name` on this machine, or `name@peer` on a fabric peer. Mail to an unreachable peer is queued (queued: true) and retried.",
             "inputSchema": {"type": "object", "properties": {
-                "to": {"type": "string", "description": "Recipient name"},
+                "to": {"type": "string", "description": "Recipient: `name`, or `name@peer` for another machine"},
                 "body": {"type": "string"},
                 "from": {"type": "string", "description": "Sender name (default: the server's identity)"},
                 "key": key,
@@ -218,7 +219,7 @@ fn tool_definitions() -> Vec<Tool> {
         },
         {
             "name": "smalltalk_reply",
-            "description": "Reply to a message by id; the reply goes to the original sender.",
+            "description": "Reply to a message by id; the reply goes to the original sender, over fabric when it is `name@peer`.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string"},
                 "body": {"type": "string"},

@@ -72,9 +72,16 @@ shows up in the session's transcript, not merely when it was sent.
    older than `grace_secs`.
 7. **SessionEnd** marks the registration stale, so sends stop poking it.
 
+Mail from another machine ([fabric.md](fabric.md)) is stored and poked by
+the receiving machine's `fabric-smalltalk serve`, then follows exactly these
+steps. Its sender reads `name@peer`, and the `smalltalk reply <id>` shown in
+the text sends the reply back over fabric. A reply that is still in the
+outbox counts as sent for owed-reply reminders.
+
 Automatic redelivery stops after `max_attempts`. `smalltalk status` shows
 what is still pending. Hooks always exit 0 and print nothing on error. Errors
-and panics go to `hook.log`.
+and panics go to `hook.log`. Hooks also start a background outbox retry when
+one is due (see [fabric.md](fabric.md)); they never wait for it.
 
 ## The inbox socket (undocumented; verified on Claude Code 2.1.332)
 
@@ -106,6 +113,9 @@ Claude applies to the session's hooks and Bash commands:
 }
 ```
 
-and start it with `claude --bg --settings that-file.json`. A `[names.x] cwd`
+and start it with `claude --bg --settings that-file.json`. A session that
+replies to mail from other machines also needs `FABRIC_BIN` (or a `PATH`
+that finds `fabric`) there, and `FABRIC_HOME` if fabric's home is not the
+default. A `[names.x] cwd`
 mapping in `config.toml` also works, for sessions started in a known folder.
 This was verified against Claude Code 2.1.332 by `tests/real_claude.rs`.

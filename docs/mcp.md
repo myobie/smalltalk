@@ -10,11 +10,14 @@ The server exposes four tools:
 
 | Tool | Notes |
 | --- | --- |
-| `smalltalk_send` | Arguments: `to`, `body`, plus optional `from`, `key`, `thread`, `expects_reply`. |
+| `smalltalk_send` | Arguments: `to` (`name`, or `name@peer` for a fabric peer), `body`, plus optional `from`, `key`, `thread`, `expects_reply`. |
 | `smalltalk_read` | Arguments: optional `name`, `all`. Annotated `readOnlyHint: true`. |
-| `smalltalk_reply` | Arguments: `id`, `body`, plus optional `from`, `key`, `expects_reply`. |
+| `smalltalk_reply` | Arguments: `id`, `body`, plus optional `from`, `key`, `expects_reply`. A reply to `name@peer` mail goes back over fabric. |
 | `smalltalk_ack` | Arguments: `id`, plus optional `name`. |
 
+Send and reply return `{"id","to","duplicate","poked","queued"}`, plus a
+`note` when the message to `name@peer` was queued in the outbox because the
+peer was unreachable; a refusal is a tool error ([fabric.md](fabric.md)).
 Writes accept a `key` for idempotency. There is no blocking wait over MCP;
 use `smalltalk wait` as a background command instead. HTTP refuses to bind
 to non-loopback addresses and checks the `Host` header against loopback

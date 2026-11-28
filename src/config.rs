@@ -32,6 +32,28 @@ pub struct Config {
     pub claude: ClaudeConfig,
     #[serde(default)]
     pub mcp: McpConfig,
+    #[serde(default)]
+    pub fabric: FabricConfig,
+}
+
+/// Mail to other machines over fabric (`name@peer`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct FabricConfig {
+    /// How long a send waits for an away peer before queueing the message
+    /// in the outbox, in seconds.
+    pub connect_wait_secs: f64,
+    /// Minimum time between automatic outbox retries, in seconds.
+    pub retry_secs: u64,
+}
+
+impl Default for FabricConfig {
+    fn default() -> Self {
+        FabricConfig {
+            connect_wait_secs: 5.0,
+            retry_secs: 30,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -207,6 +229,11 @@ pub fn template(me: Option<&str>) -> String {
 # allow_tools = ["smalltalk_send", "smalltalk_read", "smalltalk_reply", "smalltalk_ack"]
 # [mcp.profiles.send-only]
 # allow_tools = ["smalltalk_send"]
+
+# Mail to name@peer goes over fabric (docs/fabric.md).
+# [fabric]
+# connect_wait_secs = 5     # wait this long for an away peer, then queue in the outbox
+# retry_secs = 30           # retry the outbox at most this often
 "#
     )
 }

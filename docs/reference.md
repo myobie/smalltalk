@@ -7,17 +7,26 @@
 | `smalltalk init [--me NAME]` | Create the home dir and `config.toml` (sets `me` if given). |
 | `smalltalk config path\|show\|get KEY\|set KEY VALUE\|unset KEY` | Read or edit `config.toml`. Keys are dotted (`delivery.grace_secs`). Values parse as TOML (`10`, `true`, `["a"]`), otherwise as a string. Writes keep your comments. |
 | `smalltalk names list\|add NAME [--description D] [--cwd DIR]...\|remove NAME` | Manage `[names.*]`. `--cwd` maps a working directory (and its subdirectories) to the name. |
-| `smalltalk send TO BODY\|- [--from NAME] [--key K] [--expects-reply] [--thread T] [--json]` | Send. Prints the id (`--json`: `{"id","to","duplicate","poked"}`). `-` reads the body from stdin. Repeating a send with the same `--key` to the same inbox is a no-op that returns the original id. |
+| `smalltalk send TO BODY\|- [--from NAME] [--key K] [--expects-reply] [--thread T] [--json]` | Send. `TO` is a name here or `name@peer` on a fabric peer ([fabric.md](fabric.md)). Prints the id (`--json`: `{"id","to","duplicate","poked","queued"}`, plus `note` when queued). `-` reads the body from stdin. Repeating a send with the same `--key` to the same inbox is a no-op that returns the original id. |
 | `smalltalk read [NAME] [--all] [--json]` | List unread messages (`--all` adds read ones). Does not mark anything read. |
 | `smalltalk ack ID [--name NAME]` | Mark read: move from `new` to `cur`. Without `--name` the message is found by id. |
-| `smalltalk reply ID BODY\|- [--from NAME] [--key K] [--expects-reply] [--json]` | Send to the original sender with `in_reply_to` set and the thread carried over. |
+| `smalltalk reply ID BODY\|- [--from NAME] [--key K] [--expects-reply] [--json]` | Send to the original sender (over fabric for `name@peer`) with `in_reply_to` set and the thread carried over. |
 | `smalltalk wait [NAME] [--from X] [--token T] [--reply-to ID] [--timeout SECS] [--new-only] [--ack] [--poll] [--json]` | Block until a matching unread message is in NAME's inbox. Exits 0 and prints it, or exits 2 on timeout. |
 | `smalltalk status [--json]` | Registered Claude sessions and their undelivered mail. |
 | `smalltalk install-claude [--settings PATH] [--command CMD] [--print] [--uninstall]` | Merge hooks and `crossSessionInbound` into a Claude settings file (default `~/.claude/settings.json`). |
+| `smalltalk fabric install [--print] [--uninstall] [--program PATH]` | Expose this machine's mailboxes on fabric (`fabric expose smalltalk --exec --plugin smalltalk -- fabric-smalltalk serve --home HOME`) and print how to grant a peer. `--print` prints the `[[exposes]]` entry instead. |
+| `smalltalk fabric serve` / `smalltalk fabric parts [--json]` | The plugin side, also `fabric-smalltalk serve [--home DIR]` / `parts`. `serve` is run by the fabric daemon per stream. |
+| `smalltalk outbox [list] [--json]` / `outbox retry [--json]` / `outbox drop ID` | Mail to `name@peer` waiting for its peer: list, retry now, give up. |
 | `smalltalk hook EVENT` | Claude Code hook entry point (`SessionStart`, `PostToolUse`, `Stop`, `SessionEnd`). |
 | `smalltalk mcp [--stdio \| --listen 127.0.0.1:PORT] [--profile P] [--name N]` | MCP server. |
 
-Exit codes: 0 success, 1 error, 2 `wait` timed out.
+Exit codes: 0 success (including a send queued in the outbox), 1 error
+(including a peer refusing a send), 2 `wait` timed out.
+
+**Addresses.** A bare name is a mailbox on this machine. `name@peer` is a
+mailbox on a fabric peer, named as this machine's fabric names it (or by node
+id). Mail that arrives from another machine has `from` set to
+`<sender>@<peer>`; local `--from` must be a plain name.
 
 **Identity.** Commands that need "who am I" (`send`, `read`, `reply`, `wait`)
 use, in order: the explicit flag or argument, `SMALLTALK_NAME`, the Claude
@@ -54,7 +63,10 @@ keys/<name>/<sha256(key)>      idempotency key claims (contain the message id)
 sessions/<name>.json           Claude session registration (0600; dir 0700)
 delivery/<name>/<id>.json      per-message delivery state
 delivery/<name>/.lock          lock for delivery state updates
-hook.log                       hook errors (hooks never fail Claude)
+outbox/<id>.json               mail to name@peer waiting for its peer (message, attempts, last error)
+outbox/.lock, outbox/.last_retry   retry lock and time of the last retry
+sent/<id>.json                 mail delivered to other machines (matches replies)
+hook.log                       hook and background outbox retry errors (hooks never fail Claude)
 ```
 
 A message file is JSON:
@@ -111,7 +123,13 @@ allow_tools = ["smalltalk_send", "smalltalk_read", "smalltalk_reply", "smalltalk
 
 [mcp.profiles.send-only]           # smalltalk mcp --listen 127.0.0.1:7777 --profile send-only
 allow_tools = ["smalltalk_send"]
+
+[fabric]                           # mail to name@peer (docs/fabric.md)
+connect_wait_secs = 5              # wait this long for an away peer, then queue in the outbox
+retry_secs = 30                    # automatic outbox retries at most this often
 ```
+
+`FABRIC_BIN` names the fabric binary (default: `fabric` on `PATH`).
 
 Unknown keys are rejected, and `config set` refuses to write a file that
 doesn't validate.
@@ -126,3 +144,6 @@ cargo test --test real_claude -- --ignored --nocapture   # drives a real `claude
 
 The tests never touch your real home directory: each uses a temp
 `SMALLTALK_HOME` and `HOME`, a fake inbox socket and a fake transcript.
+`tests/fabric_e2e.rs` runs two real fabric daemons on loopback; it needs
+fabric (see [fabric.md](fabric.md#testing)) and fails without it unless
+`SMALLTALK_SKIP_FABRIC_E2E=1`.

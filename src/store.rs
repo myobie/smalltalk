@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use crate::fsutil;
 use crate::message::{Message, new_id};
-use crate::paths::{Home, validate_id, validate_name};
+use crate::paths::{Home, validate_address, validate_id, validate_name};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -80,34 +80,71 @@ impl Store {
     pub fn send(&self, new: NewMessage) -> Result<SendResult> {
         validate_name(&new.from)?;
         validate_name(&new.to)?;
-        let base = self.ensure_inbox(&new.to)?;
         let msg = Message {
             id: new_id(),
             from: new.from,
-            to: new.to.clone(),
+            to: new.to,
             created_at: Utc::now(),
             body: new.body,
             thread: new.thread,
             in_reply_to: new.in_reply_to,
-            key: new.key.clone(),
+            key: new.key,
             expects_reply: new.expects_reply,
         };
+        self.write_new(msg)
+    }
+
+    /// Store a message that arrived from another machine, keeping its id (so
+    /// replies and `wait --reply-to` match on both sides). `from` may be
+    /// `name@peer`. Delivering an id that is already here is a no-op that
+    /// reports a duplicate, which makes retries safe.
+    pub fn deliver(&self, msg: Message) -> Result<SendResult> {
+        validate_name(&msg.to)?;
+        validate_address(&msg.from)?;
+        validate_id(&msg.id)?;
+        if let Some((existing, _)) = self.get(&msg.to, &msg.id)? {
+            return Ok(SendResult {
+                message: existing,
+                duplicate: true,
+            });
+        }
+        let to = msg.to.clone();
+        let id = msg.id.clone();
+        match self.write_new(msg) {
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == ErrorKind::AlreadyExists) =>
+            {
+                // A concurrent delivery of the same id is writing it.
+                std::thread::sleep(Duration::from_millis(50));
+                match self.get(&to, &id)? {
+                    Some((existing, _)) => Ok(SendResult {
+                        message: existing,
+                        duplicate: true,
+                    }),
+                    None => Err(e),
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// Write `msg` to `tmp`, claim its key, and rename it into `new`.
+    fn write_new(&self, msg: Message) -> Result<SendResult> {
+        let base = self.ensure_inbox(&msg.to)?;
         let file = format!("{}.json", msg.id);
         let tmp = base.join("tmp").join(&file);
         let mut bytes = serde_json::to_vec_pretty(&msg)?;
         bytes.push(b'\n');
         {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)
-                .with_context(|| format!("creating {}", tmp.display()))?;
+            // No context here: `deliver` looks for AlreadyExists.
+            let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
             f.write_all(&bytes)?;
             f.sync_all()?;
         }
 
-        if let Some(key) = &new.key {
-            match self.claim_key(&new.to, key, &msg.id) {
+        if let Some(key) = &msg.key {
+            match self.claim_key(&msg.to, key, &msg.id) {
                 Ok(None) => {}
                 Ok(Some(existing)) => {
                     let _ = fs::remove_file(&tmp);
@@ -299,8 +336,14 @@ impl Store {
         }
     }
 
-    /// Has `from` replied to message `id` (in any inbox)?
+    /// Has `from` replied to message `id`: in any inbox here, or by mail to
+    /// another machine (delivered or still in the outbox)?
     pub fn has_reply(&self, id: &str, from: &str) -> Result<bool> {
+        for m in crate::outbox::sent_and_queued(&self.home)? {
+            if m.from == from && m.in_reply_to.as_deref() == Some(id) {
+                return Ok(true);
+            }
+        }
         for name in self.inboxes()? {
             for folder in [Folder::New, Folder::Cur] {
                 for m in self.list(&name, folder)? {
@@ -462,6 +505,36 @@ mod tests {
         assert!(s.has_reply(&orig.id, "bob").unwrap());
         assert!(!s.has_reply(&orig.id, "carol").unwrap());
         assert_eq!(s.inboxes().unwrap(), vec!["alice", "bob"]);
+    }
+
+    #[test]
+    fn deliver_keeps_id_accepts_remote_from_and_dedupes() {
+        let (_d, s) = store();
+        let m = Message {
+            id: new_id(),
+            from: "x@laptop".into(),
+            to: "agent".into(),
+            created_at: Utc::now(),
+            body: "hi".into(),
+            thread: None,
+            in_reply_to: None,
+            key: None,
+            expects_reply: true,
+        };
+        let r = s.deliver(m.clone()).unwrap();
+        assert!(!r.duplicate);
+        assert_eq!(r.message, m);
+        assert_eq!(s.list_new("agent").unwrap(), vec![m.clone()]);
+        // a retry of the same id is a duplicate, even after ack
+        s.ack("agent", &m.id).unwrap();
+        assert!(s.deliver(m.clone()).unwrap().duplicate);
+        assert_eq!(s.list("agent", Folder::Cur).unwrap().len(), 1);
+        let mut bad = m.clone();
+        bad.id = new_id();
+        bad.from = "x@".into();
+        assert!(s.deliver(bad).is_err());
+        // local sends never carry a machine part in `from`
+        assert!(s.send(msg("x@laptop", "agent", "forged")).is_err());
     }
 
     #[test]

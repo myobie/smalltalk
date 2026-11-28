@@ -14,6 +14,11 @@ pub struct Env {
     /// `CLAUDE_CODE_MESSAGING_TOKEN`
     pub claude_token: Option<String>,
     pub cwd: Option<PathBuf>,
+    /// `FABRIC_BIN`: the fabric binary for mail to `name@peer` (default:
+    /// `fabric` on PATH).
+    pub fabric_bin: Option<PathBuf>,
+    /// This smalltalk binary, for starting background outbox retries.
+    pub exe: Option<PathBuf>,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -28,6 +33,8 @@ impl Env {
             claude_socket: var("CLAUDE_CODE_MESSAGING_SOCKET").map(PathBuf::from),
             claude_token: var("CLAUDE_CODE_MESSAGING_TOKEN"),
             cwd: std::env::current_dir().ok(),
+            fabric_bin: var("FABRIC_BIN").map(PathBuf::from),
+            exe: std::env::current_exe().ok(),
         }
     }
 }

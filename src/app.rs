@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use crate::config::Config;
 use crate::env::Env;
 use crate::message::Message;
-use crate::paths::{Home, validate_name};
+use crate::paths::{Address, Home, validate_name};
 use crate::session;
 use crate::store::{Folder, NewMessage, SendResult, Store};
 
@@ -14,6 +14,11 @@ pub struct App {
     pub home: Home,
     pub config: Config,
     pub store: Store,
+    /// The fabric binary for mail to `name@peer`.
+    pub fabric_bin: std::path::PathBuf,
+    /// This smalltalk binary, for background outbox retries (none: no
+    /// background retries).
+    pub exe: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -21,8 +26,15 @@ pub struct SendOutcome {
     pub id: String,
     pub to: String,
     pub duplicate: bool,
-    /// Whether a live Claude session for `to` was poked over its socket.
+    /// Whether a live Claude session for `to` was poked over its socket
+    /// (on the peer's machine, for `name@peer`).
     pub poked: bool,
+    /// Mail to `name@peer` whose peer could not be reached: it waits in the
+    /// outbox and is retried later.
+    pub queued: bool,
+    /// Why it was queued.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     #[serde(skip)]
     pub message: Message,
 }
@@ -39,7 +51,19 @@ impl App {
             home,
             config,
             store,
+            fabric_bin: "fabric".into(),
+            exe: None,
         }
+    }
+
+    /// Take the fabric binary (`FABRIC_BIN`) and this binary's path from the
+    /// process environment.
+    pub fn with_env(mut self, env: &Env) -> App {
+        if let Some(b) = &env.fabric_bin {
+            self.fabric_bin = b.clone();
+        }
+        self.exe = env.exe.clone();
+        self
     }
 
     /// Who is the CLI user? `--from`/`NAME` flag, then `SMALLTALK_NAME`, then
@@ -75,8 +99,11 @@ impl App {
     }
 
     /// Store a message and, if the recipient is a live Claude session, poke
-    /// it (best effort).
+    /// it (best effort). `name@peer` goes to that mailbox on a fabric peer.
     pub fn send(&self, new: NewMessage) -> Result<SendOutcome> {
+        if let Address::Remote { name, peer } = Address::parse(&new.to)? {
+            return crate::outbox::send_remote(self, new, &name, &peer);
+        }
         let SendResult { message, duplicate } = self.store.send(new)?;
         let poked = if duplicate {
             false
@@ -88,12 +115,15 @@ impl App {
             to: message.to.clone(),
             duplicate,
             poked,
+            queued: false,
+            note: None,
             message,
         })
     }
 
-    /// Reply to message `id` as `from`: goes to the original sender with
-    /// `in_reply_to` set and the thread carried over.
+    /// Reply to message `id` as `from`: goes to the original sender (over
+    /// fabric when it is `name@peer`) with `in_reply_to` set and the thread
+    /// carried over.
     pub fn reply(
         &self,
         from: &str,

@@ -21,7 +21,7 @@ use crate::wait;
 #[command(
     name = "smalltalk",
     version,
-    about = "A machine-local, durable mailbox for agents and people"
+    about = "A durable mailbox for agents and people, on this machine and over fabric"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -113,6 +113,16 @@ pub enum Command {
     },
     /// Claude Code hook entry point (reads the hook payload on stdin).
     Hook { event: String },
+    /// Mail to other machines over fabric: serve, parts, install.
+    #[command(subcommand)]
+    Fabric(FabricCmd),
+    /// List mail to other machines that is waiting for its peer, or retry it.
+    Outbox {
+        #[command(subcommand)]
+        cmd: Option<OutboxCmd>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Merge smalltalk's hooks and crossSessionInbound into a Claude
     /// settings.json.
     InstallClaude {
@@ -156,6 +166,52 @@ pub struct WaitArgs {
     pub poll: bool,
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FabricCmd {
+    /// The plugin side: read one message frame from stdin, store it, answer
+    /// on stdout. Started by the fabric daemon per stream.
+    Serve,
+    /// The plugin's parts: this machine's mailbox names.
+    Parts {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Expose smalltalk on fabric (`fabric expose smalltalk --exec --plugin
+    /// smalltalk -- fabric-smalltalk serve --home HOME`) and show how to
+    /// grant it.
+    Install {
+        /// Print the config.toml entry and the commands instead of running.
+        #[arg(long)]
+        print: bool,
+        /// Remove the exposure instead (`fabric unexpose smalltalk`).
+        #[arg(long)]
+        uninstall: bool,
+        /// The plugin program (default: fabric-smalltalk next to smalltalk).
+        #[arg(long)]
+        program: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum OutboxCmd {
+    /// List queued messages (the default).
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Try to deliver every queued message now.
+    Retry {
+        #[arg(long)]
+        json: bool,
+        /// Quiet, and skip if another retry is running (used by the
+        /// automatic retry).
+        #[arg(long, hide = true)]
+        background: bool,
+    },
+    /// Give up on a queued message.
+    Drop { id: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -209,6 +265,9 @@ pub fn main() -> ExitCode {
         run_hook(&home, &env, event);
         return ExitCode::SUCCESS;
     }
+    if matches!(cli.command, Command::Fabric(FabricCmd::Serve)) {
+        return fabric_serve(home, &env);
+    }
     match run(cli, home, env) {
         Ok(code) => code,
         Err(e) => {
@@ -232,8 +291,12 @@ fn run_hook(home: &Home, env: &Env, event: &str) {
             bail!("unknown hook event {event_s:?}");
         };
         let payload = hooks::Payload::parse(&input)?;
-        let app = App::open(home2)?;
-        hooks::handle(&app, &env, ev, &payload, chrono::Utc::now())
+        let app = App::open(home2)?.with_env(&env);
+        let out = hooks::handle(&app, &env, ev, &payload, chrono::Utc::now());
+        if ev != hooks::Event::SessionEnd {
+            crate::outbox::kick(&app);
+        }
+        out
     });
     match result {
         Ok(Ok(Some(out))) => {
@@ -243,6 +306,117 @@ fn run_hook(home: &Home, env: &Env, event: &str) {
         Ok(Ok(None)) => {}
         Ok(Err(e)) => hooks::log(home, &format!("hook {event}: {e:#}")),
         Err(_) => hooks::log(home, &format!("hook {event}: panicked")),
+    }
+}
+
+/// Open the app with this process's environment, and give the outbox a
+/// chance to retry in the background.
+fn open(home: Home, env: &Env) -> Result<App> {
+    let app = App::open(home)?.with_env(env);
+    crate::outbox::kick(&app);
+    Ok(app)
+}
+
+/// Print a send's id, and say so on stderr when it was queued.
+fn print_send(out: &crate::app::SendOutcome, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(out)?);
+    } else {
+        println!("{}", out.id);
+    }
+    if let Some(note) = &out.note {
+        eprintln!("smalltalk: {note}");
+    }
+    Ok(())
+}
+
+fn process_var(k: &str) -> Option<String> {
+    std::env::var(k).ok()
+}
+
+/// `smalltalk fabric serve` / `fabric-smalltalk serve`: one stream.
+fn fabric_serve(home: Home, env: &Env) -> ExitCode {
+    let result = (|| -> Result<()> {
+        let peer = crate::fabric::Peer::from_vars(process_var)?;
+        let app = App::open(home)?.with_env(env);
+        crate::fabric::serve(
+            &app,
+            &peer,
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+        )
+    })();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("smalltalk: {e:#}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "fabric-smalltalk",
+    version,
+    about = "smalltalk's fabric plugin: delivers mail from other machines (docs/fabric.md)"
+)]
+struct PluginCli {
+    #[command(subcommand)]
+    command: PluginCmd,
+}
+
+#[derive(Subcommand, Debug)]
+enum PluginCmd {
+    /// Serve one stream (the fabric daemon runs this per stream).
+    Serve {
+        /// smalltalk home (default: SMALLTALK_HOME, else ~/.smalltalk).
+        #[arg(long)]
+        home: Option<PathBuf>,
+    },
+    /// List the parts a grant can name: this machine's mailboxes.
+    Parts {
+        #[arg(long)]
+        json: bool,
+        /// The exposure's serve arguments (fabric passes them after `--`).
+        #[arg(last = true)]
+        serve_args: Vec<String>,
+    },
+}
+
+/// Entry point of the `fabric-smalltalk` binary.
+pub fn fabric_plugin_main() -> ExitCode {
+    let cli = PluginCli::parse();
+    let env = Env::from_process();
+    let resolve = |explicit: Option<PathBuf>| match explicit {
+        Some(h) => Ok(Home::new(h)),
+        None => Home::from_env_vars(process_var("SMALLTALK_HOME"), process_var("HOME")),
+    };
+    match cli.command {
+        PluginCmd::Serve { home } => match resolve(home) {
+            Ok(h) => fabric_serve(h, &env),
+            Err(e) => {
+                eprintln!("smalltalk: {e:#}");
+                ExitCode::from(1)
+            }
+        },
+        PluginCmd::Parts { json, serve_args } => {
+            let home = serve_args
+                .iter()
+                .position(|a| a == "--home")
+                .and_then(|i| serve_args.get(i + 1))
+                .map(PathBuf::from);
+            let r = resolve(home)
+                .and_then(App::open)
+                .and_then(|app| crate::fabric::print_parts(&app, json));
+            match r {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("smalltalk: {e:#}");
+                    ExitCode::from(1)
+                }
+            }
+        }
     }
 }
 
@@ -316,7 +490,7 @@ fn run(cli: Cli, home: Home, env: Env) -> Result<ExitCode> {
                     None,
                 )?;
             }
-            let app = App::open(home.clone())?;
+            let app = open(home.clone(), &env)?;
             crate::fsutil::ensure_dir(&home.mail_dir())?;
             crate::fsutil::ensure_private_dir(&home.sessions_dir())?;
             if let Some(m) = &app.config.me {
@@ -338,7 +512,7 @@ fn run(cli: Cli, home: Home, env: Env) -> Result<ExitCode> {
             thread,
             json,
         } => {
-            let app = App::open(home)?;
+            let app = open(home, &env)?;
             let from = app.resolve_name(&env, from.as_deref())?;
             let out = app.send(NewMessage {
                 from,
@@ -349,14 +523,10 @@ fn run(cli: Cli, home: Home, env: Env) -> Result<ExitCode> {
                 key,
                 expects_reply,
             })?;
-            if json {
-                println!("{}", serde_json::to_string(&out)?);
-            } else {
-                println!("{}", out.id);
-            }
+            print_send(&out, json)?;
         }
         Command::Read { name, all, json } => {
-            let app = App::open(home)?;
+            let app = open(home, &env)?;
             let name = app.resolve_name(&env, name.as_deref())?;
             let msgs = app.read(&name, all)?;
             if json {
@@ -371,7 +541,7 @@ fn run(cli: Cli, home: Home, env: Env) -> Result<ExitCode> {
             }
         }
         Command::Ack { id, name } => {
-            let app = App::open(home)?;
+            let app = open(home, &env)?;
             let prefer = app.try_resolve_name(&env, None).ok().flatten();
             let (inbox, moved) = app.ack(&id, name.as_deref(), prefer.as_deref())?;
             if !moved {
@@ -386,24 +556,20 @@ fn run(cli: Cli, home: Home, env: Env) -> Result<ExitCode> {
             expects_reply,
             json,
         } => {
-            let app = App::open(home)?;
+            let app = open(home, &env)?;
             let from = app.resolve_name(&env, from.as_deref())?;
             let out = app.reply(&from, &id, read_body(body)?, key, expects_reply)?;
-            if json {
-                println!("{}", serde_json::to_string(&out)?);
-            } else {
-                println!("{}", out.id);
-            }
+            print_send(&out, json)?;
         }
         Command::Wait(args) => return wait_cmd(home, env, args),
-        Command::Status { json } => status_cmd(home, json)?,
+        Command::Status { json } => status_cmd(home, &env, json)?,
         Command::Mcp {
             stdio: _,
             listen,
             profile,
             name,
         } => {
-            let app = App::open(home)?;
+            let app = open(home, &env)?;
             let server = crate::mcp::Server::from_config(app, profile.as_deref(), name)?;
             if let Some(addr) = &listen {
                 crate::mcp::check_loopback(addr)?;
@@ -426,6 +592,8 @@ fn run(cli: Cli, home: Home, env: Env) -> Result<ExitCode> {
             })?;
         }
         Command::Hook { .. } => unreachable!("handled in main"),
+        Command::Fabric(cmd) => fabric_cmd(home, &env, cmd)?,
+        Command::Outbox { cmd, json } => outbox_cmd(home, &env, cmd, json)?,
         Command::InstallClaude {
             settings: path,
             command,
@@ -459,8 +627,140 @@ fn run(cli: Cli, home: Home, env: Env) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn fabric_cmd(home: Home, env: &Env, cmd: FabricCmd) -> Result<()> {
+    use crate::fabric;
+    match cmd {
+        FabricCmd::Serve => unreachable!("handled in main"),
+        FabricCmd::Parts { json } => fabric::print_parts(&App::open(home)?, json)?,
+        FabricCmd::Install {
+            print,
+            uninstall,
+            program,
+        } => {
+            let app = App::open(home)?.with_env(env);
+            let fabric_bin = app.fabric_bin.clone();
+            if uninstall {
+                let args = ["unexpose", fabric::SERVICE];
+                if print {
+                    println!("{} {}", fabric_bin.display(), args.join(" "));
+                    return Ok(());
+                }
+                run_fabric(&fabric_bin, &args.map(String::from))?;
+                return Ok(());
+            }
+            let program = match program {
+                Some(p) => std::path::absolute(p)?,
+                None => fabric::default_program(env.exe.as_deref())?,
+            };
+            crate::fsutil::ensure_dir(app.home.root())?;
+            let home_dir = std::fs::canonicalize(app.home.root())?;
+            let argv = fabric::exposure_argv(&program, &home_dir);
+            let args = fabric::install_args(&argv);
+            if print {
+                println!("# command:\n{} {}\n", fabric_bin.display(), args.join(" "));
+                println!(
+                    "# or in fabric's config.toml (applies at the next daemon start):\n{}",
+                    fabric::exposure_toml(&argv)
+                );
+            } else {
+                run_fabric(&fabric_bin, &args)?;
+                println!("exposed {} on fabric: {}", fabric::SERVICE, argv.join(" "));
+                println!();
+            }
+            print!("{}", fabric::trust_hint());
+        }
+    }
+    Ok(())
+}
+
+fn run_fabric(bin: &std::path::Path, args: &[String]) -> Result<()> {
+    let status = std::process::Command::new(bin)
+        .args(args)
+        .status()
+        .with_context(|| {
+            format!(
+                "cannot run {} (set FABRIC_BIN or put fabric on PATH)",
+                bin.display()
+            )
+        })?;
+    if !status.success() {
+        bail!("{} {} failed with {status}", bin.display(), args.join(" "));
+    }
+    Ok(())
+}
+
+fn outbox_cmd(home: Home, env: &Env, cmd: Option<OutboxCmd>, json: bool) -> Result<()> {
+    use crate::outbox;
+    let app = App::open(home)?.with_env(env);
+    match cmd.unwrap_or(OutboxCmd::List { json }) {
+        OutboxCmd::List { json: j } => {
+            let entries = outbox::list(&app.home)?;
+            if json || j {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else if entries.is_empty() {
+                eprintln!("the outbox is empty");
+            } else {
+                for e in &entries {
+                    println!(
+                        "{}  to {}  queued {}  {} attempt{}  {}",
+                        e.message.id,
+                        e.message.to,
+                        e.queued_at.to_rfc3339(),
+                        e.attempts,
+                        if e.attempts == 1 { "" } else { "s" },
+                        e.last_error.as_deref().unwrap_or("")
+                    );
+                }
+            }
+        }
+        OutboxCmd::Retry {
+            json: j,
+            background,
+        } => {
+            if background {
+                if let Err(e) = outbox::retry(&app, false) {
+                    hooks::log(&app.home, &format!("outbox retry: {e:#}"));
+                }
+                return Ok(());
+            }
+            let results = outbox::retry(&app, true)?.unwrap_or_default();
+            if json || j {
+                let v: Vec<_> = results
+                    .iter()
+                    .map(|(e, r)| {
+                        let mut v = serde_json::to_value(r).expect("serializes");
+                        v["id"] = e.message.id.clone().into();
+                        v["to"] = e.message.to.clone().into();
+                        v
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else if results.is_empty() {
+                eprintln!("the outbox is empty");
+            } else {
+                for (e, r) in &results {
+                    let (what, why) = match r {
+                        outbox::Retried::Delivered => ("delivered", String::new()),
+                        outbox::Retried::StillQueued { reason } => {
+                            ("still queued", format!(": {reason}"))
+                        }
+                        outbox::Retried::Bounced { reason } => ("bounced", format!(": {reason}")),
+                    };
+                    println!("{}  to {}  {what}{why}", e.message.id, e.message.to);
+                }
+            }
+        }
+        OutboxCmd::Drop { id } => {
+            if !outbox::drop_entry(&app.home, &id)? {
+                bail!("{id} is not in the outbox");
+            }
+        }
+    }
+    Ok(())
+}
+
 fn wait_cmd(home: Home, env: Env, args: WaitArgs) -> Result<ExitCode> {
-    let app = App::open(home)?;
+    let app = open(home, &env)?;
     let name = app.resolve_name(&env, args.name.as_deref())?;
     let opts = wait::Options {
         filter: wait::Filter {
@@ -498,8 +798,8 @@ fn wait_cmd(home: Home, env: Env, args: WaitArgs) -> Result<ExitCode> {
     }
 }
 
-fn status_cmd(home: Home, json: bool) -> Result<()> {
-    let app = App::open(home)?;
+fn status_cmd(home: Home, env: &Env, json: bool) -> Result<()> {
+    let app = open(home, env)?;
     let regs = crate::session::all(&app.home)?;
     let mut out = vec![];
     for r in &regs {
@@ -522,7 +822,17 @@ fn status_cmd(home: Home, json: bool) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else if out.is_empty() {
         eprintln!("no Claude sessions registered");
-    } else {
+    }
+    if !json {
+        let queued = crate::outbox::list(&app.home)?.len();
+        if queued > 0 {
+            println!(
+                "{queued} message{} to other machines queued (smalltalk outbox)",
+                if queued == 1 { "" } else { "s" }
+            );
+        }
+    }
+    if !json {
         for (r, o) in regs.iter().zip(&out) {
             println!(
                 "{}  session {}  {}  {} pending",
